@@ -1,0 +1,28 @@
+[package]
+authors.workspace = true
+description = "fedimint-cli built with the escrow module"
+documentation.workspace = true
+edition.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+name = "fedimint-escrow-cli"
+publish = false
+readme.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "fedimint-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+fedimint-cli = { workspace = true }
+fedimint-core = { workspace = true }
+fedimint-escrow-client = { workspace = true, features = ["cli"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+fedimint-build = { workspace = true }
+
+[lints]
+workspace = true

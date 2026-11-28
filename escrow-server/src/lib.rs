@@ -33,7 +33,7 @@ use fedimint_escrow_common::{
 use fedimint_server_core::config::PeerHandleOps;
 use fedimint_server_core::migration::ServerModuleDbMigrationFn;
 use fedimint_server_core::{
-    ConfigGenModuleArgs, ServerModule, ServerModuleInit, ServerModuleInitArgs,
+    ConfigGenModuleArgs, EnvVarDoc, ServerModule, ServerModuleInit, ServerModuleInitArgs,
 };
 use futures::StreamExt;
 use strum::IntoEnumIterator;
@@ -136,6 +136,13 @@ impl ServerModuleInit for EscrowInit {
 
     fn is_enabled_by_default(&self) -> bool {
         is_env_var_set_opt(FM_ENABLE_MODULE_ESCROW_ENV).unwrap_or(true)
+    }
+
+    fn get_documented_env_vars(&self) -> Vec<EnvVarDoc> {
+        vec![EnvVarDoc {
+            name: FM_ENABLE_MODULE_ESCROW_ENV,
+            description: "Set to 0/false to disable the escrow module. Enabled by default.",
+        }]
     }
 
     fn trusted_dealer_gen(

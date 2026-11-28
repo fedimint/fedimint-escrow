@@ -1,0 +1,28 @@
+[package]
+authors.workspace = true
+description = "fedimintd built with the escrow module"
+documentation.workspace = true
+edition.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+name = "fedimint-escrow-fedimintd"
+publish = false
+readme.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "fedimintd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+fedimint-core = { workspace = true }
+fedimint-escrow-server = { workspace = true }
+fedimintd = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+fedimint-build = { workspace = true }
+
+[lints]
+workspace = true

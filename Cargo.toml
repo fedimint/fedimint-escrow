@@ -1,5 +1,12 @@
 [workspace]
-members = ["escrow-client", "escrow-common", "escrow-server", "escrow-tests"]
+members = [
+    "cli",
+    "escrow-client",
+    "escrow-common",
+    "escrow-server",
+    "escrow-tests",
+    "fedimintd",
+]
 resolver = "2"
 
 [workspace.package]
@@ -35,6 +42,7 @@ clap = { version = "4.5.60", features = ["derive", "env"] }
 erased-serde = "0.4"
 fedimint-aead = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-api-client = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
+fedimint-build = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-cli = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-client = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-client-module = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
