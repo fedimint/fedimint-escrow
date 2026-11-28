@@ -5,7 +5,7 @@ use fedimint_core::config::{
 };
 use fedimint_core::core::ModuleInstanceId;
 use fedimint_core::db::{DatabaseTransaction, DatabaseVersion, IDatabaseTransactionOpsCoreTyped};
-use fedimint_core::envs::{FM_ENABLE_MODULE_ESCROW_ENV, is_env_var_set_opt};
+use fedimint_core::envs::is_env_var_set_opt;
 use fedimint_core::module::audit::Audit;
 use fedimint_core::module::{
     Amounts, ApiEndpoint, ApiVersion, CoreConsensusVersion, InputMeta, ModuleConsensusVersion,
@@ -30,7 +30,6 @@ use fedimint_escrow_common::{
     EscrowOutputOutcome, EscrowStatus, KIND, MODULE_CONSENSUS_VERSION, Resolution,
     compute_contract_hash, validate_contract_fields, x_only,
 };
-use fedimint_logging::LOG_MODULE_ESCROW;
 use fedimint_server_core::config::PeerHandleOps;
 use fedimint_server_core::migration::ServerModuleDbMigrationFn;
 use fedimint_server_core::{
@@ -46,6 +45,9 @@ use crate::db::{
     EscrowContractPrefix, EscrowOutputOutcomeKey, EscrowOutputOutcomePrefix, UnixTimeVoteKey,
     UnixTimeVotePrefix,
 };
+
+pub const LOG_MODULE_ESCROW: &str = "fm::module::escrow";
+pub const FM_ENABLE_MODULE_ESCROW_ENV: &str = "FM_ENABLE_MODULE_ESCROW";
 
 #[derive(Debug, Clone)]
 pub struct EscrowInit;

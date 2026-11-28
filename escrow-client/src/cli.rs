@@ -6,7 +6,7 @@ use fedimint_client_module::OperationId;
 use fedimint_core::secp256k1::PublicKey;
 use fedimint_core::secp256k1::schnorr::Signature;
 use fedimint_core::{Amount, secp256k1};
-use fedimint_escrow_common::{EscrowId, EscrowMessage, FallbackPolicy, Outcome};
+use fedimint_escrow_common::{ContractHash, EscrowId, EscrowMessage, FallbackPolicy, Outcome};
 use futures::StreamExt;
 use serde::Serialize;
 
@@ -354,7 +354,7 @@ async fn trigger_fallback(
 async fn contract_hash(
     client: &EscrowClientModule,
     escrow_id: EscrowId,
-) -> anyhow::Result<fedimint_escrow_common::ContractHash> {
+) -> anyhow::Result<ContractHash> {
     let contract = client
         .get_contract(escrow_id)
         .await?

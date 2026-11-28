@@ -1,0 +1,12 @@
+/target
+/target-nix
+/tmp/
+
+
+.cargo/registry
+.cargo/.package-cache
+.cargo/.package-cache-mutate
+
+.tmpenv
+.direnv
+.vscode

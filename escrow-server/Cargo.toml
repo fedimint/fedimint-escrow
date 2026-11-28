@@ -5,43 +5,37 @@ documentation.workspace = true
 edition.workspace = true
 homepage.workspace = true
 keywords.workspace = true
-license.workspace = true
-name = "fedimint-escrow-client"
+name = "fedimint-escrow-server"
 readme.workspace = true
 repository.workspace = true
 version.workspace = true
 
-[features]
-cli = ["dep:clap"]
-default = []
+[lib]
+name = "fedimint_escrow_server"
+path = "src/lib.rs"
 
 [dependencies]
 anyhow = { workspace = true }
-async-stream = { workspace = true }
 async-trait = { workspace = true }
-clap = { workspace = true, optional = true }
 erased-serde = { workspace = true }
-fedimint-aead = { workspace = true }
-fedimint-api-client = { workspace = true }
-fedimint-client-module = { workspace = true }
 fedimint-core = { workspace = true }
-fedimint-derive-secret = { workspace = true }
 fedimint-escrow-common = { workspace = true }
 fedimint-logging = { workspace = true }
 fedimint-server-core = { workspace = true }
-frost-secp256k1-tr = { workspace = true }
 futures = { workspace = true }
-hex = { workspace = true }
-iroh = { workspace = true, default-features = false }
 rand = { workspace = true }
 ring = { workspace = true }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde = { workspace = true }
 strum = { workspace = true }
 strum_macros = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+assert_matches = { workspace = true }
+bitcoin = { workspace = true }
+test-log = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

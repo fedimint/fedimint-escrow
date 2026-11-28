@@ -23,24 +23,24 @@ The module can't know if goods were delivered or a service was done. It only enf
 - `federation_id` and `contract_hash`.
 - `status` - `Active`, `Disputed { resolve_by, swaps_used }`, `Released(ResolutionRecord)`, `Refunded(ResolutionRecord)` or `Split(ResolutionRecord)`. Terminal statuses contain metadata describing how and when the contract was resolved.
 
-[compute_contract_hash](../modules/fedimint-escrow-common/src/lib.rs) hashes funder, recipient, arbiter, arbiter fee, amount, timeout, federation id, resolution period, fee keys and the default fallback. It does not cover `status` or `escrow_id`.
+[compute_contract_hash](../escrow-common/src/lib.rs) hashes funder, recipient, arbiter, arbiter fee, amount, timeout, federation id, resolution period, fee keys and the default fallback. It does not cover `status` or `escrow_id`.
 
 Splits are in basis points (parts per 10,000) and both sides have to add up to 10,000.
 
 ### Federation time
 Timeouts need a clock that every guardian agrees on. Each guardian votes with its own clock, rounded down to a full minute (`EscrowConsensusItem::UnixTimeVote`). A vote can only go up. The time the module uses is the highest time that a threshold of guardians has reached. It is 0 until the first votes are in.
 
-- [Escrow::consensus_unix_time](../modules/fedimint-escrow-server/src/lib.rs) - computes the federation time from the votes.
+- [Escrow::consensus_unix_time](../escrow-server/src/lib.rs) - computes the federation time from the votes.
 
 This means time moves in steps of one minute and a timeout is never exact. Clients read the time with the `consensus_unix_time` endpoint, so the checks a client does before it submits can be a bit off. The federation always decides with its own time.
 
 ### Creating an escrow - User Client
-- [EscrowClientModule::create_escrow](../modules/fedimint-escrow-client/src/lib.rs) - sets the `timeout` to the federation time plus the requested duration, computes the contract hash, picks a `escrow_id`, validates the contract and submits a transaction with the contract as an output. The output takes `amount` from the funder's ecash.
+- [EscrowClientModule::create_escrow](../escrow-client/src/lib.rs) - sets the `timeout` to the federation time plus the requested duration, computes the contract hash, picks a `escrow_id`, validates the contract and submits a transaction with the contract as an output. The output takes `amount` from the funder's ecash.
 - The funder gives the `escrow_id` to the recipient outside of the federation. Before doing any work, the recipient checks every term: the keys, amount, arbiter_fee, arbiter_fee_key, timeout, resolution_period and default_fallback. The funder chooses all of them and the federation can’t know what was agreed.
 - `funder_key` is optional. If it is given, that key is the funder. It doesn't have to sign anything to create the escrow, the ecash comes from the client that submits.
 
 ### Creating an escrow - Federation
-- [Escrow::process_output](../modules/fedimint-escrow-server/src/lib.rs) - validates the contract with [validate_contract_fields](../modules/fedimint-escrow-common/src/lib.rs), recomputes the contract hash, rejects an `escrow_id` that already exists and stores the contract.
+- [Escrow::process_output](../escrow-server/src/lib.rs) - validates the contract with [validate_contract_fields](../escrow-common/src/lib.rs), recomputes the contract hash, rejects an `escrow_id` that already exists and stores the contract.
 
 A contract is rejected if:
 - the amount is zero or the arbiter fee is not smaller than the amount
@@ -93,7 +93,7 @@ The delegation is always signed by the key that does the action. The other signa
 | A key claims its payout | the key signs `Delegation(ClaimPayout, key)` | `external.delegation` of `claim_payout` |
 | Create an escrow | nothing | pass the funder's public key to `create_escrow` |
 
-Each digest comes from [digest_to_sign](../modules/fedimint-escrow-client/src/lib.rs). It takes the escrow id and what you want to sign (`Engage`, `Resolution(outcome)` or `Delegation { action, actor }`) and returns a 32 byte digest. Sign it as it is with BIP-340, without hashing it again. For a delegation it also returns the submitter key, which is the key this client will use for the transaction.
+Each digest comes from [digest_to_sign](../escrow-client/src/lib.rs). It takes the escrow id and what you want to sign (`Engage`, `Resolution(outcome)` or `Delegation { action, actor }`) and returns a 32 byte digest. Sign it as it is with BIP-340, without hashing it again. For a delegation it also returns the submitter key, which is the key this client will use for the transaction.
 
 ```mermaid
 sequenceDiagram;
@@ -154,8 +154,8 @@ sequenceDiagram;
     fed->>r: E-Cash
 ```
 
-- [EscrowClientModule::resolve_escrow](../modules/fedimint-escrow-client/src/lib.rs) - recipient submits the funder’s release, or the funder submits the recipient’s refund.
-- [Escrow::handle_resolution](../modules/fedimint-escrow-server/src/lib.rs) - checks the release, marks the contract `Released` and returns the full `amount` as the input amount, which the client turns into ecash. No arbiter fee is taken, the arbiter did no work.
+- [EscrowClientModule::resolve_escrow](../escrow-client/src/lib.rs) - recipient submits the funder’s release, or the funder submits the recipient’s refund.
+- [Escrow::handle_resolution](../escrow-server/src/lib.rs) - checks the release, marks the contract `Released` and returns the full `amount` as the input amount, which the client turns into ecash. No arbiter fee is taken, the arbiter did no work.
 
 ### Disputes
 ```mermaid
@@ -176,9 +176,9 @@ sequenceDiagram;
     fed->>p: E-Cash
 ```
 
-- [EscrowClientModule::engage_arbiter](../modules/fedimint-escrow-client/src/lib.rs) - a party signs the engage message and submits it. No funds move.
-- [EscrowClientModule::submit_arbiter_decision](../modules/fedimint-escrow-client/src/lib.rs) - submits the signed outcome of the arbiter. The client picks one of its own keys that is in the contract to sign the transaction.
-- [EscrowClientModule::trigger_fallback](../modules/fedimint-escrow-client/src/lib.rs) - a party asks for the fallback after `resolve_by`.
+- [EscrowClientModule::engage_arbiter](../escrow-client/src/lib.rs) - a party signs the engage message and submits it. No funds move.
+- [EscrowClientModule::submit_arbiter_decision](../escrow-client/src/lib.rs) - submits the signed outcome of the arbiter. The client picks one of its own keys that is in the contract to sign the transaction.
+- [EscrowClientModule::trigger_fallback](../escrow-client/src/lib.rs) - a party asks for the fallback after `resolve_by`.
 
 If the arbiter stays silent past `resolve_by`, its signature is not accepted anymore and a party can trigger the fallback. `Refund` and `Split` resolve the contract with no arbiter fee, since nobody did any work.
 
@@ -196,9 +196,9 @@ A ruling or a fallback doesn't pay anyone in the same transaction. It writes a c
 
 The entries always add up to `amount` and entries with zero are dropped. Every key claims its own entry with `ClaimPayout`, in any order, and when the last entry is gone the pool is deleted. A funder release and a recipient refund are the only cases that pay directly and have no pool. Although a claim pool never expires, claimer can claim their sats as they want.
 
-- [EscrowClientModule::claim_payout](../modules/fedimint-escrow-client/src/lib.rs) - claims the entry of the first client key that is in the pool, or the entry of the external key if one is given.
-- [Escrow::handle_claim](../modules/fedimint-escrow-server/src/lib.rs) - removes the entry (keys are compared x-only) and returns its amount.
-- [Escrow::audit](../modules/fedimint-escrow-server/src/lib.rs) - an `Active` or `Disputed` contract counts its `amount` as a liability. A resolved contract counts nothing, the pool counts whatever is not claimed yet.
+- [EscrowClientModule::claim_payout](../escrow-client/src/lib.rs) - claims the entry of the first client key that is in the pool, or the entry of the external key if one is given.
+- [Escrow::handle_claim](../escrow-server/src/lib.rs) - removes the entry (keys are compared x-only) and returns its amount.
+- [Escrow::audit](../escrow-server/src/lib.rs) - an `Active` or `Disputed` contract counts its `amount` as a liability. A resolved contract counts nothing, the pool counts whatever is not claimed yet.
 
 ### States
 ```mermaid
@@ -215,15 +215,15 @@ stateDiagram-v2
 `Released`, `Refunded` and `Split` are final. The money in them is only paid once the claim pool is claimed, except for the funder release.
 
 ### All rules in one place
-The checks for a resolution (state, time, who is allowed, signatures) are in [check_resolution](../modules/fedimint-escrow-common/src/rules.rs). It is a pure function: it gets the contract, the resolution and the time, and it returns an `AcceptedResolution` with three things:
+The checks for a resolution (state, time, who is allowed, signatures) are in [check_resolution](../escrow-common/src/rules.rs). It is a pure function: it gets the contract, the resolution and the time, and it returns an `AcceptedResolution` with three things:
 - `transition` - the `EscrowTransition` to apply
 - `settlement` - nothing to pay, pay the recipient now, or write these claims
 - `input_key` - the key that has to sign the transaction input
 
-It never touches the database. The federation calls it in `handle_resolution` and then applies the transition with [EscrowContract::transition](../modules/fedimint-escrow-common/src/lib.rs), which is the only place that changes `status`. The client calls the same function before it submits, so a client can't disagree with the federation about the rules (it can still be wrong about the time). `ClaimPayout` is not part of this, it goes through `ClaimPool::take_claim`.
+It never touches the database. The federation calls it in `handle_resolution` and then applies the transition with [EscrowContract::transition](../escrow-common/src/lib.rs), which is the only place that changes `status`. The client calls the same function before it submits, so a client can't disagree with the federation about the rules (it can still be wrong about the time). `ClaimPayout` is not part of this, it goes through `ClaimPool::take_claim`.
 
 ### Signed messages
-Every signature is a BIP-340 schnorr signature over a 32 byte sha256 digest. Sign the digest as it is, without hashing it again. The digest is the sha256 of the bytes below, put one after the other with no length prefixes, see [compute_escrow_message](../modules/fedimint-escrow-common/src/lib.rs).
+Every signature is a BIP-340 schnorr signature over a 32 byte sha256 digest. Sign the digest as it is, without hashing it again. The digest is the sha256 of the bytes below, put one after the other with no length prefixes, see [compute_escrow_message](../escrow-common/src/lib.rs).
 
 How the parts are written:
 - ids and hashes (`federation id`, `escrow id`, `contract hash`) are their raw 32 bytes
@@ -268,7 +268,7 @@ The action is one byte: `FunderRelease` 0, `RecipientRefund` 1, `ArbiterEngaged`
 #### Check a digest before you sign it
 An app doesn't have to sign what the client hands it. It can work out every digest itself and refuse to sign if it doesn't match. A funder's release pays out, so this is the one to check.
 1. Read the contract with `get_contract` and check every term against what was agreed: the keys, `amount`, `arbiter_fee`, `arbiter_fee_key`, `timeout`, `resolution_period` and `default_fallback`.
-2. Take the federation id from your own setup, not from the client. Take `escrow_id` and `contract_hash` from the contract. Check that `contract_hash` is the hash of those terms, see [compute_contract_hash](../modules/fedimint-escrow-common/src/lib.rs).
+2. Take the federation id from your own setup, not from the client. Take `escrow_id` and `contract_hash` from the contract. Check that `contract_hash` is the hash of those terms, see [compute_contract_hash](../escrow-common/src/lib.rs).
 3. Build the preimage above for what you want to sign and hash it.
 4. Compare it with the digest of `digest_to_sign`. Sign only if they are the same.
 
@@ -300,10 +300,10 @@ Use a new key for every escrow. The federation keeps a list of the contracts of 
 
 Keys are compared x-only, so a key that only has an x coordinate (nostr) can be given with a `02` prefix. Use the same bytes everywhere, because the contract hash and the delegation digest cover all 33 bytes.
 
-The public keys are available with the `get_client_escrow_pubkey` and `get_arbiter_fee_pubkey` client calls. [EscrowClientModule::list_contracts](../modules/fedimint-escrow-client/src/lib.rs) lists the contracts that contain one key: the escrow key by default, or the key you pass (pass the arbiter fee key to list the contracts where client are a fee key). Results are ordered by escrow_id. To page, pass limit and the last escrow_id of the previous page as last_seen.
+The public keys are available with the `get_client_escrow_pubkey` and `get_arbiter_fee_pubkey` client calls. [EscrowClientModule::list_contracts](../escrow-client/src/lib.rs) lists the contracts that contain one key: the escrow key by default, or the key you pass (pass the arbiter fee key to list the contracts where client are a fee key). Results are ordered by escrow_id. To page, pass limit and the last escrow_id of the previous page as last_seen.
 
 ### Arbiter consortium
-The federation checks one signature against `arbiter_key`. That key can belong to a group of arbiters who made it together with FROST, then any `t` of the `n` arbiters can sign and nobody ever holds the whole private key. The federation can't tell the difference. The code is in [frost](../modules/fedimint-escrow-client/src/frost/).
+The federation checks one signature against `arbiter_key`. That key can belong to a group of arbiters who made it together with FROST, then any `t` of the `n` arbiters can sign and nobody ever holds the whole private key. The federation can't tell the difference. The code is in [frost](../escrow-client/src/frost/).
 
 A group has 4 to 16 arbiters and needs `n - f` of them to sign, where `f = (n - 1) / 3`:
 
@@ -317,9 +317,9 @@ A group has 4 to 16 arbiters and needs `n - f` of them to sign, where `f = (n - 
 The funder puts the group key in the contract as `arbiter_key` and the fee key of every arbiter in `arbiter_fee_key`. Each arbiter then claims its own share of the fee. Nobody holds the full private key of the arbiter_key, so the signed ruling is submitted by a party or by a fee key holder.
 
 #### Setting up the key (DKG)
-- [FrostDkgSessionRecord](../modules/fedimint-escrow-client/src/frost/session.rs) - the group and the saved progress of the DKG. The `session_id` is a hash of the federation id and the sorted arbiter ids, so every arbiter gets the same one. An arbiter id (`FrostParticipant`) is derived from its `escrow_key`.
-- [DkgRunner](../modules/fedimint-escrow-client/src/frost/dkg.rs) - the DKG steps and the messages to the other arbiters.
-- [FrostDkgSessionRecord::run](../modules/fedimint-escrow-client/src/frost/session.rs) - runs the DKG from the last saved step:
+- [FrostDkgSessionRecord](../escrow-client/src/frost/session.rs) - the group and the saved progress of the DKG. The `session_id` is a hash of the federation id and the sorted arbiter ids, so every arbiter gets the same one. An arbiter id (`FrostParticipant`) is derived from its `escrow_key`.
+- [DkgRunner](../escrow-client/src/frost/dkg.rs) - the DKG steps and the messages to the other arbiters.
+- [FrostDkgSessionRecord::run](../escrow-client/src/frost/session.rs) - runs the DKG from the last saved step:
 
 ```
 Created -> Round1Started -> Round1Complete -> Round2Complete -> Confirming -> Finalized
@@ -330,12 +330,12 @@ Created -> Round1Started -> Round1Complete -> Round2Complete -> Confirming -> Fi
 3. Every arbiter checks the shares it got and computes its key share and the group key.
 4. `Confirming`: the arbiters send each other a digest of the group key and all verifying shares. The key is only final when everybody has the same digest, otherwise the DKG is dropped. This stops one arbiter from giving different arbiters different keys.
 
-Every step is saved in the client database, so a restart continues where it was. A step that failed because of the network is tried again up to 3 times. Anything else (bad data, wrong session) throws the saved progress away. [FrostDkgSessionRecord::reset](../modules/fedimint-escrow-client/src/frost/session.rs) clears an unfinished DKG but refuses to touch a finished key.
+Every step is saved in the client database, so a restart continues where it was. A step that failed because of the network is tried again up to 3 times. Anything else (bad data, wrong session) throws the saved progress away. [FrostDkgSessionRecord::reset](../escrow-client/src/frost/session.rs) clears an unfinished DKG but refuses to touch a finished key.
 
-[consortium_pubkey](../modules/fedimint-escrow-client/src/frost/session.rs) turns the result into the public key that goes into the contract.
+[consortium_pubkey](../escrow-client/src/frost/session.rs) turns the result into the public key that goes into the contract.
 
 #### Signing a ruling
-[frost_sign.rs](../modules/fedimint-escrow-client/src/frost/frost_sign.rs) does the signing. Every arbiter works out the message itself from the contract, so a coordinator can't ask for a signature on something else.
+[frost_sign.rs](../escrow-client/src/frost/frost_sign.rs) does the signing. Every arbiter works out the message itself from the contract, so a coordinator can't ask for a signature on something else.
 
 ```mermaid
 sequenceDiagram;
@@ -350,15 +350,15 @@ sequenceDiagram;
     c->>s: Finished (outcome and signature)
 ```
 
-- [SigningMux](../modules/fedimint-escrow-client/src/frost/frost_sign.rs) - the only reader of the transport. It sorts incoming messages by escrow and drops messages from non-members, oversized ones and ones that can't be parsed.
-- [sign_as_signer](../modules/fedimint-escrow-client/src/frost/frost_sign.rs) - votes, and signs only if the coordinator asks for exactly the message of the outcome it voted for.
-- [sign_as_coordinator](../modules/fedimint-escrow-client/src/frost/frost_sign.rs) - takes the outcome that got enough votes, asks those arbiters to sign and adds the shares. Before it announces anything it checks the result as a normal BIP340 signature against the group key, which is what the federation will do.
-- [sign_with_failover](../modules/fedimint-escrow-client/src/frost/frost_sign.rs) - every arbiter calls this with the outcome it chose. Time is cut into slots and the coordinator of a slot comes from the escrow id and the slot number, so everybody agrees on it without talking. If a slot fails (for example the coordinator is offline) the next slot has another coordinator. It must finish before the contract's `resolve_by`.
+- [SigningMux](../escrow-client/src/frost/frost_sign.rs) - the only reader of the transport. It sorts incoming messages by escrow and drops messages from non-members, oversized ones and ones that can't be parsed.
+- [sign_as_signer](../escrow-client/src/frost/frost_sign.rs) - votes, and signs only if the coordinator asks for exactly the message of the outcome it voted for.
+- [sign_as_coordinator](../escrow-client/src/frost/frost_sign.rs) - takes the outcome that got enough votes, asks those arbiters to sign and adds the shares. Before it announces anything it checks the result as a normal BIP340 signature against the group key, which is what the federation will do.
+- [sign_with_failover](../escrow-client/src/frost/frost_sign.rs) - every arbiter calls this with the outcome it chose. Time is cut into slots and the coordinator of a slot comes from the escrow id and the slot number, so everybody agrees on it without talking. If a slot fails (for example the coordinator is offline) the next slot has another coordinator. It must finish before the contract's `resolve_by`.
 
 The arbiters have to finish in time. If no ruling reaches the federation before `resolve_by`, the fallback decides.
 
 #### Transport
-The arbiters talk through a transport ([transport](../modules/fedimint-escrow-client/src/frost/transport/)). It has two parts, one for the DKG rounds and one for the signing messages.
+The arbiters talk through a transport ([transport](../escrow-client/src/frost/transport/)). It has two parts, one for the DKG rounds and one for the signing messages.
 - Iroh - the real one. Arbiters connect to each other with iroh, a connection is tied to the iroh node id of the arbiter, and every message carries the session id. Messages from unknown nodes or other sessions are dropped.
 - File - writes files in a temp directory. For testing purpose only.
 

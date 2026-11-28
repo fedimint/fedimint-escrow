@@ -1,0 +1,143 @@
+rules:
+
+- id: ban-system-time-now
+  languages:
+    - rust
+  message: Use fedimint_core::time::now instead of std::time::SystemTime::now for better wasm compatibility.
+  pattern: std::time::SystemTime::now
+
+  severity: ERROR
+
+- id: ban-instant-now
+  languages:
+    - rust
+  message: Use fedimint_core::time::now instead of Instant::now for better wasm compatibility. ATM. there's no good Instant replacement for WASM, so we need to resort to SystemTime.
+
+  pattern-either:
+    - pattern: std::time::Instant::now
+    - pattern: tokio::time::Instant::now
+
+  severity: ERROR
+
+- id: ban-fs-write
+  languages:
+    - rust
+  message: Overwriting existing files is rarely a good idea. Use fedimint-core::util::write_overwrite if you are really sure you want to overwrite existing data or `fedimint-core::util::write_overwrite::write_new` if you don't. Alternatively use `fs::File::options` or `tokio::fs::OpenOptions` and express intention explicitly.
+  pattern-either:
+    - pattern: tokio::fs::write
+    - pattern: std::fs::write
+  severity: ERROR
+
+- id: ban-file-create
+  languages:
+    - rust
+  message: Overwriting existing files is rarely a good idea. `fs::File::options` or `tokio::fs::OpenOptions` and express intention explicitly.
+  pattern-either:
+    - pattern: std::fs::File::create
+    - pattern: tokio::fs::File::create
+  severity: ERROR
+
+- id: ban-tokio-spawn
+  languages:
+    - rust
+  message: "`tokio::spawn` won't set task name by default. use `fedimint_core::runtime::spawn` instead"
+  pattern: tokio::spawn
+  severity: ERROR
+
+- id: ban-tokio-sleep
+  languages:
+    - rust
+  message: "`tokio::time::sleep` doesn't work in WASM. Use `fedimint_core::runtime::sleep` instead."
+  pattern: tokio::time::sleep
+  severity: ERROR
+
+- id: ban-tokio-timeout
+  languages:
+    - rust
+  message: "`tokio::time::timeout` doesn't work in WASM. Use `fedimint_core::runtime::timeout` instead."
+  pattern: tokio::time::timeout
+  paths:
+    include:
+      - escrow-client/
+      - escrow-common/
+  severity: ERROR
+
+- id: ban-raw-block-on
+  languages:
+    - rust
+  message: Use `fedimint_core::runtime::block_on()` instead.
+  pattern-either:
+    - pattern: futures::executor::block_on
+    - pattern: tokio::runtime::Handle::block_on
+    - pattern: tokio::runtime::Handle::current
+  severity: ERROR
+
+- id: ban-raw-block-in-place
+  languages:
+    - rust
+  message: Use `fedimint_core::runtime::block_in_place()` instead.
+  pattern-either:
+    - pattern: tokio::task::block_in_place
+  severity: ERROR
+
+- id: ban-raw-url
+  languages:
+    - rust
+  message: "`url::Url` may expose confidential username + passwords to logs etc. Use `fedimint_core::SafeUrl` instead."
+  pattern: url::Url
+  severity: ERROR
+
+- id: use-err-formatting
+  languages:
+    - rust
+  message: Use `.fmt_compact` to include error causes when reporting them (an `anyhow::Error` included), or .as_str if the error itself is a string.
+  patterns:
+    # semgrep struggles with finding boundaries of rust macro invocation when ellipsis (`...`) is used
+    # so matching this one with raw regexes instead
+    - pattern-regex: '%e\b|%err\b|%error\b|\?e'
+    - pattern-not-regex: '%e[a-zA-Z\.]*(fmt_compact|as_str)'
+  severity: ERROR
+
+- id: use-client-log-targets
+  languages:
+    - rust
+  message: Log statements in clients should have static target prefixed with `LOG_CLIENT_` (`client::`)
+  patterns:
+    # semgrep struggles with finding boundaries of rust macro invocation when ellipsis (`...`) is used
+    # so matching this one with raw regexes instead
+    - pattern-regex: '(error|warn|info|debug|trace)!\(\s*target: [^;]*?\);'
+    - pattern-not-regex: '(error|warn|info|debug|trace)!\(\s*target: LOG_CLIENT[^;]*?\);'
+  severity: ERROR
+  paths:
+    include:
+      - escrow-client/
+
+- id: ban-wildcard-imports
+  languages:
+    - rust
+  message: "Wildcard imports make it unclear which items are being used. Avoid using `use ...::*;` except in sub-modules of a file such as `use super::*;` in a test module."
+  pattern-regex: '^use .*::\*;$'
+  severity: ERROR
+
+- id: ban-direct-sleep-in-tests
+  languages:
+    - rust
+  patterns:
+    - pattern-either:
+        - pattern: sleep(...)
+        - pattern: fedimint_core::task::sleep(...)
+        - pattern: fedimint_core::runtime::sleep(...)
+  paths:
+    include:
+      - escrow-tests/
+  message: "Direct use of fedimint_core::runtime::sleep in tests is discouraged. Use fedimint_core::task::sleep_in_test instead."
+  severity: ERROR
+
+# Enable, after we have newer semgrep https://github.com/NixOS/nixpkgs/pull/355763
+# so we can display warning, but fail only on errors.
+# - id: ban-error-logging-level
+#   languages:
+#     - rust
+#   pattern: "error!(...)"
+#   message: "Don't use error logging level, use `crit!` wrapper to avoid conflating any `error` with `error logging level`"
+#   severity: WARNING
