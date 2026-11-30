@@ -130,6 +130,7 @@ impl<'de> Deserialize<'de> for ContractHash {
     }
 }
 
+/// Represents an escrow contract and its current state.
 #[derive(Debug, Clone, Serialize, Hash, Eq, PartialEq, Deserialize, Encodable, Decodable)]
 pub struct EscrowContract {
     pub escrow_id: EscrowId,
@@ -161,30 +162,48 @@ pub enum FallbackPolicy {
     },
 }
 
+/// Defines a replacement arbiter and the fee allocation used if that
+/// arbiter takes over a disputed escrow.
 #[derive(Debug, Clone, Serialize, Hash, Eq, PartialEq, Deserialize, Encodable, Decodable)]
 pub struct SuccessorArbiter {
+    /// Public key of the replacement arbiter.
     pub arbiter_key: PublicKey,
+    /// Public keys that share the arbiter fee if this arbiter resolves the
+    /// dispute.
     pub arbiter_fee_key: Vec<PublicKey>,
+    /// Fee allocated to the replacement arbiter's fee keys.
     pub arbiter_fee: Amount,
 }
 
-/// How and when a contract ended. Written only by `EscrowContract::transition`.
+/// Records how and when an escrow contract reached a terminal state.
+///
+/// This record is written when the contract is resolved and is stored
+/// in its `Released`, `Refunded` or `Split` status.
 #[derive(Debug, Clone, Copy, Serialize, Hash, Eq, PartialEq, Deserialize, Encodable, Decodable)]
 pub struct ResolutionRecord {
+    /// Identifies the action or arbiter responsible for resolving the contract.
     pub by: ResolvedBy,
+    /// Federation consensus timestamp, in Unix seconds, when the contract was
+    /// resolved.
     pub at: u64,
 }
 
+/// Identifies the ruling that resolved an escrow contract.
 #[derive(Debug, Clone, Copy, Serialize, Hash, Eq, PartialEq, Deserialize, Encodable, Decodable)]
 pub enum ResolvedBy {
-    /// The funder's release signature was used.
+    /// The funder's release signature authorized payment to the recipient.
     FunderRelease,
-    /// The recipient's refund signature was used.
+    /// The recipient's refund signature authorized returning the funds to the
+    /// funder.
     RecipientRefund,
-    /// This arbiter key signed the ruling (the original arbiter or a
-    /// successor).
+    /// An arbiter signed the ruling, identified by its public key.
+    ///
+    /// This may be the original arbiter or a successor arbiter.
     ArbiterRuling { arbiter: PublicKey },
-    /// Resolved by Fallback trigger
+    /// The fallback policy was triggered because the active arbiter did not
+    /// provide a ruling before the resolution deadline.
+    ///
+    /// Identifies the arbiter that was silent when the fallback was triggered.
     Fallback { silent_arbiter: PublicKey },
 }
 
@@ -199,6 +218,16 @@ pub enum EscrowTransition {
 }
 
 impl EscrowContract {
+    /// Creates a new escrow contract with the provided terms.
+    ///
+    /// The contract is initialized with [`EscrowStatus::Active`] and its
+    /// fields are validated against the supplied federation time before
+    /// it is returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EscrowContractValidationError`] if any contract field
+    /// is invalid.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         escrow_id: EscrowId,
@@ -398,6 +427,8 @@ impl EscrowContract {
         }
     }
 
+    /// Generates the [`EscrowMessage`] for the client with the given outcome
+    /// for resolving the escrow contract
     pub fn resolution_message(&self, outcome: Outcome) -> EscrowMessage {
         EscrowMessage::Resolution {
             escrow_id: self.escrow_id,
@@ -407,6 +438,7 @@ impl EscrowContract {
         }
     }
 
+    /// Generates the [`EscrowMessage`] for signing the delegation
     pub fn delegation_message(
         &self,
         actor: &PublicKey,
@@ -424,12 +456,25 @@ impl EscrowContract {
     }
 }
 
+/// Represents the current state of an escrow contract.
+///
+/// Terminal states contain a [`ResolutionRecord`] describing how and when
+/// the contract was resolved.
 #[derive(Debug, Clone, Serialize, Hash, Eq, PartialEq, Deserialize, Encodable, Decodable)]
 pub enum EscrowStatus {
+    /// The contract is active and can be released, refunded or disputed
+    /// according to its rules.
     Active,
+    /// The contract was released and its funds allocated to the recipient.
     Released(ResolutionRecord),
+    /// The contract was refunded and its funds allocated to the funder.
     Refunded(ResolutionRecord),
+    /// A dispute is active and the current arbiter must rule before
+    /// `resolve_by`.
+    ///
+    /// `swaps_used` tracks how many successor arbiters have taken over.
     Disputed { resolve_by: u64, swaps_used: u8 },
+    /// The contract was resolved by splitting its funds between the parties.
     Split(ResolutionRecord),
 }
 
@@ -704,6 +749,10 @@ impl EscrowOutputOutcome {
     }
 }
 
+/// Defines the outcome of an escrow resolution.
+///
+/// An arbiter can release the funds to the recipient, refund them to the
+/// funder, or split them between both parties.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize, Encodable, Decodable)]
 pub enum Outcome {
     Release,
@@ -714,9 +763,12 @@ pub enum Outcome {
     },
 }
 
+/// Contains the payout allocations available for an escrow contract.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize, Encodable, Decodable)]
 pub struct ClaimPool {
+    /// ID of the escrow contract associated with this claim pool.
     pub escrow_id: EscrowId,
+    /// Payout allocations mapping each claimant's public key to an amount.
     pub claimer: Vec<(PublicKey, Amount)>,
 }
 
@@ -731,40 +783,65 @@ impl ClaimPool {
     }
 }
 
+/// An action submitted to the federation to resolve an escrow contract
+/// or claim a payout.
+///
+/// Each variant represents a different operation with its own authorization
+/// and contract-state requirements.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize, Encodable, Decodable)]
 pub enum Resolution {
-    FunderRelease {
-        funder_signature: Signature,
-    },
-    RecipientRefund {
-        recipient_signature: Signature,
-    },
+    /// Releases the escrow to the recipient using the funder's signature.
+    FunderRelease { funder_signature: Signature },
+    /// Refunds the escrow to the funder using the recipient's signature.
+    RecipientRefund { recipient_signature: Signature },
+    /// Engages the arbiter after the contract timeout has been reached.
+    ///
+    /// Either party can submit this action with their signature. The contract
+    /// moves to the disputed state and the arbiter's resolution period begins.
     ArbiterEngaged {
         disputant_pubkey: PublicKey,
         disputant_signature: Signature,
     },
+    /// Submits an outcome signed by the currently authorized arbiter.
+    ///
+    /// The contract must be disputed and the ruling must be submitted before
+    /// or at the resolution deadline. The submitter signs the transaction,
+    /// while the arbiter signature authorizes the outcome.
     ArbiterOutcome {
         arbiter_signature: Signature,
         outcome: Outcome,
         submitter_pubkey: PublicKey,
     },
-    ClaimPayout {
-        claimer_pubkey: PublicKey,
-    },
+    /// Claims a payout allocated to the specified public key.
+    ///
+    /// The corresponding claim pool entry is paid and removed.
+    ClaimPayout { claimer_pubkey: PublicKey },
+    /// Triggers the contract's configured fallback after the active arbiter
+    /// misses the resolution deadline.
     ResolveFallbackPolicy {
         claimer_pubkey: PublicKey,
         fallback: FallbackPolicy,
     },
 }
 
-/// What a delegation allows. One per `Resolution` variant.
+/// Identifies the action authorized by a delegated signature.
+///
+/// Each variant corresponds to one [`Resolution`] operation. The action value
+/// is included in the delegation message so that authorization for one action
+/// cannot be reused for another.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Serialize, Deserialize, Encodable, Decodable)]
 pub enum DelegationAction {
+    /// Authorizes submitting a funder-signed release.
     FunderRelease = 0,
+    /// Authorizes submitting a recipient-signed refund.
     RecipientRefund = 1,
+    /// Authorizes engaging the arbiter on behalf of a disputing party.
     ArbiterEngaged = 2,
+    /// Authorizes submitting an arbiter-signed outcome.
     ArbiterOutcome = 3,
+    /// Authorizes claiming a payout from the claim pool.
     ClaimPayout = 4,
+    /// Authorizes triggering the configured fallback policy.
     ResolveFallbackPolicy = 5,
 }
 
@@ -797,6 +874,10 @@ pub struct Delegation {
     pub signature: Signature,
 }
 
+/// Represents a message that can be signed to authorize an escrow action.
+///
+/// Each variant defines the data included in the signed message digest.
+/// Messages are bound to a specific escrow, federation and contract hash.
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Serialize, Deserialize, Encodable, Decodable)]
 pub enum EscrowMessage {
     Resolution {
@@ -805,7 +886,6 @@ pub enum EscrowMessage {
         outcome: Outcome,
         contract_hash: ContractHash,
     },
-
     ArbiterEngaged {
         escrow_id: EscrowId,
         federation_id: FederationId,
