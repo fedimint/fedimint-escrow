@@ -1,0 +1,215 @@
+
+name: "CI"
+
+on:
+  push:
+    branches: ["main", "master", "releases/v*"]
+    tags: ["v*"]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  FEDIMINTD_BIN: fedimintd
+  CLI_BIN: fedimint-cli
+
+jobs:
+  lint:
+    name: "Lint"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: ./.github/actions/setup
+
+      - name: Fedimint pin is consistent (flake.nix / flake.lock / Cargo.lock)
+        run: |
+          set -euo pipefail
+          nix_rev="$(grep -oE 'fedimint/fedimint\?rev=[0-9a-f]{40}' flake.nix | cut -d= -f2)"
+          locked_rev="$(jq -r '.nodes.fedimint.locked.rev' flake.lock)"
+          if [ "$nix_rev" != "$locked_rev" ]; then
+            echo "::error::flake.nix pins fedimint $nix_rev but flake.lock has $locked_rev"
+            exit 1
+          fi
+          deps="$(grep -oE 'fedimint/fedimint\?[^"#]*rev=[0-9a-f]{40}' Cargo.lock | grep -oE '[0-9a-f]{40}$' | sort -u || true)"
+          if [ -z "$deps" ]; then
+            echo "::notice::no fedimint git-rev deps in Cargo.lock; skipping Cargo.lock comparison"
+            exit 0
+          fi
+          while read -r rev; do
+            if [ "$rev" != "$nix_rev" ]; then
+              echo "::error::Cargo.lock uses fedimint $rev but the flake pins $nix_rev"
+              exit 1
+            fi
+          done <<< "$deps"
+
+      - name: Flake evaluates (incl. macOS shells we can't build here)
+        run: |
+          nix flake show
+          nix eval --system aarch64-darwin .#devShells.aarch64-darwin.default.drvPath
+
+      - name: Pre-commit checks
+        run: nix develop -L -c env NO_STASH=1 ./misc/git-hooks/pre-commit
+
+      - name: Clippy
+        run: nix develop -L -c bash -c 'cargo fetch --locked && just clippy'
+
+  test:
+    name: "Build & test (linux-x86_64)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target-nix
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'flake.lock') }}
+          restore-keys: cargo-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Fetch dependencies
+        run: nix develop -L -c cargo fetch --locked
+
+      - name: Build
+        run: nix develop -L -c cargo build --locked --workspace --all-targets
+
+      - name: Test
+        run: |
+          ulimit -Sn 4096 || true
+          nix develop -L -c cargo nextest run --locked --workspace
+
+      - name: Docs (warnings are errors, like upstream's docstring policy)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: nix develop -L -c cargo doc --locked --workspace --no-deps
+
+      - name: Smoke test binaries
+        run: |
+          set -euo pipefail
+          "target-nix/debug/$FEDIMINTD_BIN" version-hash
+          "target-nix/debug/$CLI_BIN" --help > /dev/null
+
+  wasm:
+    name: "WASM (browser) build of client crates"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      # `crossWasm` is Fedimint's devshell with wasm32-unknown-unknown,
+      # wasm-bindgen, wasm-pack, geckodriver and firefox. Re-exported by our flake.
+      - name: Build for wasm32-unknown-unknown
+        run: |
+          nix develop .#crossWasm -L -c bash -c '
+            set -euo pipefail
+            cargo fetch --locked
+            cargo build --locked --lib --target wasm32-unknown-unknown \
+              -p fedimint-escrow-common -p fedimint-escrow-client
+            cargo build --locked --lib --target wasm32-unknown-unknown --no-default-features \
+              -p fedimint-escrow-common -p fedimint-escrow-client
+          '
+
+  features:
+    name: "Check --no-default-features"
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Check without default features
+        run: |
+          set -euo pipefail
+          nix develop -L -c cargo fetch --locked
+          nix develop -L -c cargo workspaces exec --no-bail -- cargo check --locked --no-default-features
+
+  android:
+    name: "Android: ${{ matrix.target }}"
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      # `cross` = Fedimint's devshell with NDK + linker env for all mobile targets
+      - name: Build Android client crates
+        run: |
+          nix develop .#cross -L -c cargo fetch --locked
+          nix develop .#cross -L -c cargo build --locked --lib --target "${{ matrix.target }}" \
+            -p fedimint-escrow-common -p fedimint-escrow-client
+
+  build-extra:
+    name: "Build (${{ matrix.name }})"
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+          - name: macos-aarch64
+            os: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+
+      - name: Build workspace
+        run: |
+          nix develop -L -c cargo fetch --locked
+          nix develop -L -c cargo build --locked --workspace --all-targets
+
+      - name: Smoke test binaries
+        run: |
+          set -euo pipefail
+          "target-nix/debug/$FEDIMINTD_BIN" version-hash
+          "target-nix/debug/$CLI_BIN" --help > /dev/null
+
+      - name: iOS client crates (advisory)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          nix develop .#cross -L -c cargo build --locked --lib --target aarch64-apple-ios \
+            -p fedimint-escrow-common -p fedimint-escrow-client
+          nix develop .#cross -L -c cargo build --locked --lib --target aarch64-apple-ios-sim \
+            -p fedimint-escrow-common -p fedimint-escrow-client
+
+  audit:
+    name: "Audit (advisory)"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # can't always fix immediately; shouldn't block merges
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - run: nix develop -L -c cargo audit
+
+  status:
+    name: "CI status"
+    needs: [lint, test, wasm, features, android, build-extra]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    steps:
+      # skipped jobs (PR-only vs push-only) are fine; failures/cancellations are not
+      - name: Check status of all jobs
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1

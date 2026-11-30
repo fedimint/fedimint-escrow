@@ -1,0 +1,27 @@
+name: "Setup Nix"
+description: "Install Nix, enable the Fedimint binary cache"
+
+runs:
+  using: composite
+  steps:
+    - name: Free disk space (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        # The Fedimint toolchain + a workspace build target dir is big;
+        # hosted runners only have ~14GB free by default.
+        sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+        df -h /
+
+    - uses: dpc/nix-installer-action@c6e05d595d5ed6d6b7c46e42409ca2a126efe13d # dpc/jj-vqymqvyntouw
+
+    # No authToken => read-only. This pulls Fedimint's prebuilt toolchain/devshell
+    # from fedimint.cachix.org
+    - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+      with:
+        name: fedimint
+      continue-on-error: true
+
+    - name: Accept the flake's nixConfig
+      shell: bash
+      run: echo "NIX_CONFIG=accept-flake-config = true" >> "$GITHUB_ENV"

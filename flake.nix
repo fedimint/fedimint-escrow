@@ -1,4 +1,3 @@
-
 {
   nixConfig = {
     extra-substituters = [ "https://fedimint.cachix.org" ];
@@ -15,11 +14,12 @@
   outputs = { self, fedimint, flake-utils, ... }:
     flake-utils.lib.eachDefaultSystem (system:
       let
-        # Import the devShells from the Fedimint flake
-        devShells = fedimint.devShells.${system};
+        upstream = fedimint.devShells.${system};
+
+        extraShells = builtins.intersectAttrs { crossWasm = null; cross = null; } upstream;
       in {
-        devShells = {
-          default = devShells.default.overrideAttrs (old: {
+        devShells = extraShells // {
+          default = upstream.default.overrideAttrs (old: {
             nativeBuildInputs = (old.nativeBuildInputs or []) ++ [
               fedimint.packages.${system}.devimint
               fedimint.packages.${system}.gateway-pkgs
@@ -39,6 +39,10 @@
             '';
           });
         };
+
+        # TODO: add `packages.fedimintd-escrow` / `packages.fedimint-escrow-cli`
+        # (flakebox/crane, like fedimint's own nix/flakebox.nix) to get hermetic
+        # builds, `nix bundle` release artifacts and container images.
       }
     );
 }
