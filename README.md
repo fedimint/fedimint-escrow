@@ -39,7 +39,7 @@ consensus clock (guardian votes, one-minute steps).
 - **Fallback policies.** `refund`, `split`, or a chain of successor arbiters.
 - **External keys.** A key the app holds itself (browser, hardware, another
   wallet) can act in a contract by signing a delegation. The client signs the
-  transaction with a derived submitter key. See [Delegation Authorization](/docs#delegated-authorization).
+  transaction with a derived submitter key. See [Delegation Authorization](/docs/escrow_module.md#delegated-authorization).
 - **Per-key claim pool.** Everyone entitled to a payout claims it separately.
 - **Pagination.** Contracts can be listed by key, ordered by escrow id.
 

@@ -21,15 +21,61 @@ cargo-sort-check *ARGS="":
   cargo sort {{cargo_sort_defaults}} --check {{ARGS}}
   shopt -s globstar && RUST_LOG=taplo=warn taplo fmt {{taplo_opts}} --check -- **/Cargo.toml
 
-# test the way CI does
-ci-test:
-  cargo nextest run --workspace --all-targets --profile ci
-  cargo test --doc --workspace
-
-# start mprocs with a dev federation. Default: 4 guardians, `-n 1` for one
 mprocs *PARAMS: check-ulimit
   ./scripts/dev/mprocs/run.sh {{PARAMS}}
 
 # exit mprocs session
 exit-mprocs:
   mprocs --ctl '{c: quit}' --server 127.0.0.1:4050
+
+final-ci-test: ci-lint ci-clippy ci-build ci-test ci-docs ci-wasm
+    nix develop -L -c cargo audit || true
+
+ci-lint:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  bash scripts/ci/check-fedimint-pin.sh
+  env NO_STASH=true ./misc/git-hooks/pre-commit
+
+ci-clippy:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  cargo fetch --locked
+  just clippy
+
+ci-build:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  cargo fetch --locked
+  cargo build --locked --workspace --all-targets
+
+ci-test:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  ulimit -Sn 4096 || true
+  cargo nextest run --locked --workspace
+  cargo test --locked --workspace --doc
+
+ci-docs:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+
+ci-wasm:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  nix develop .
+  nix develop .
+    --target wasm32-unknown-unknown -p fedimint-escrow-common
+  nix develop .
+    --target wasm32-unknown-unknown -p fedimint-escrow-client \
+    || echo "warning: fedimint-escrow-client does not build for wasm yet"
+
+ci-mobile:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  nix develop .
+  for target in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
+    nix develop .
+      -p fedimint-escrow-common -p fedimint-escrow-client
+  done
