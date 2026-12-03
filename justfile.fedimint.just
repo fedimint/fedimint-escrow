@@ -28,8 +28,7 @@ mprocs *PARAMS: check-ulimit
 exit-mprocs:
   mprocs --ctl '{c: quit}' --server 127.0.0.1:4050
 
-final-ci-test: ci-lint ci-clippy ci-build ci-test ci-docs ci-wasm
-    nix develop -L -c cargo audit || true
+final-ci-check: ci-lint ci-clippy ci-build ci-test ci-docs ci-wasm
 
 ci-lint:
   #!/usr/bin/env bash
@@ -64,18 +63,22 @@ ci-docs:
 ci-wasm:
   #!/usr/bin/env bash
   set -euo pipefail
-  nix develop .
-  nix develop .
+  nix develop .#crossWasm -c cargo fetch --locked
+  nix develop .#crossWasm -c cargo build --locked --lib \
     --target wasm32-unknown-unknown -p fedimint-escrow-common
-  nix develop .
+  # the client may not build for the browser yet: warn, don't fail (same as CI)
+  nix develop .#crossWasm -c cargo build --locked --lib \
     --target wasm32-unknown-unknown -p fedimint-escrow-client \
     || echo "warning: fedimint-escrow-client does not build for wasm yet"
 
 ci-mobile:
   #!/usr/bin/env bash
   set -euo pipefail
-  nix develop .
+  nix develop .#cross -c cargo fetch --locked
   for target in aarch64-linux-android armv7-linux-androideabi x86_64-linux-android; do
-    nix develop .
+    nix develop .#cross -c cargo build --locked --lib --target "$target" \
       -p fedimint-escrow-common -p fedimint-escrow-client
   done
+
+ci-audit:
+  cargo audit || true

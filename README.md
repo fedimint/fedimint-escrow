@@ -47,22 +47,72 @@ consensus clock (guardian votes, one-minute steps).
 
 | Crate | Purpose |
 |---|---|
-| `escrow-common` | Contract types, messages, hashing and the state rules shared by client and server |
-| `fedimint-escrow-server` | Guardian module |
-| `client` | Client module, state machines, CLI (`cli` feature), RPC handler, FROST consortium code |
-| `escrow-tests` | Integration tests |
-| `fedimintd`, `fedimint-cli` | Binaries with the escrow module added |
+| `escrow-common` | Shared contract types, signed messages, hashing, and validation rules that define what is allowed. |
+| `escrow-server` | The guardian side: stores contracts, checks every transaction against the rules. |
+| `escrow-client` | The client side: state machines, the RPC handler for apps, the FROST consortium code, and the CLI commands (behind the `cli` feature). |
+| `escrow-tests` | Integration tests with devimint test federations |
+| `fedimintd`, `cli` | Wrapper around Fedimint `fedimintd` & `fedimint-cli` enabling escrow module, run by federations |
+| `docs` | Module documentation: [`escrow_module.md`](docs/escrow_module.md) and [`api.md`](docs/api.md). |
 
 Escrow Docs [`docs/escrow_module.md`](docs/escrow_module.md).
 
+
 ## Getting started
 
+The project uses [Nix](https://nixos.org) to provide a reproducible development environment. The Rust toolchain, `just`, and other required tools are managed by `flake.nix`, so local development and CI use the same environment.
+
+### 1. Install Nix
+
+If you don't have Nix installed, use the [Determinate installer](https://github.com/DeterminateSystems/nix-installer), which enables flakes by default:
+
 ```bash
+curl --proto '=https' --tlsv1.2 -sSf -L https://install.determinate.systems/nix | sh -s -- install
+```
+
+Open a new terminal after installation.
+
+### 2. Set up the development environment
+
+```bash
+git clone https://github.com/fedimint/fedimint-escrow
+cd fedimint-escrow
 nix develop
+```
+
+The initial setup downloads several gigabytes and may take a few minutes.
+
+### 3. Build and test
+
+```bash
 just build
 just test
-just mprocs    # dev federation with the escrow-enabled fedimintd / fedimint-cli
 ```
+
+### 4. Test Escrow CLI
+
+```bash
+just mprocs
+```
+
+This starts a local federation with the escrow module enabled. See CLI examples to interact with the federation.
+
+If that complaints, use the full development shell instead:
+
+```bash
+nix develop .#full
+```
+
+### Before opening a pull request
+
+```bash
+just final-ci-test
+```
+
+It runs all of the tests, builds CI does, ensure it passes locally!
+
+Run `just --list` to get a list of recipes.
+
+Run `just format` to automatically fix formatting issues. See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 
 ## CLI examples
 
@@ -93,8 +143,12 @@ Accepted values:
 ## Server API
 
 `get_contract`, `get_claim_amount`, `list_contract_by_key` and
-`consensus_unix_time`.
+`consensus_unix_time`. The details are in [`docs/api.md`](docs/api.md).
+
+## Contributing
+
+Bug reports, questions and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## License
 
-MIT
+[MIT License](LICENSE.md)

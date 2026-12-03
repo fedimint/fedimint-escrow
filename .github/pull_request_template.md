@@ -1,8 +1,8 @@
-## 📋 Description
+## Description
 
 <!-- Please provide a brief description of your changes and explain the purpose of the PR. -->
 
-## 🔨 Changes Made
+## Changes Made
 
 <!-- List the changes made in this PR. If it fixes an issue, please include the issue number (e.g., Fixes #123). -->
 
@@ -17,7 +17,7 @@
 - [ ] Security-sensitive changes (signatures, payouts, authorization, etc.)
 - [ ] Protocol behavior changes
 
-## ✅ Checklist
+## Checklist
 
 Before submitting the PR, please make sure you have completed the following:
 
