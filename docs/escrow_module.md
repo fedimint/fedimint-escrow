@@ -34,8 +34,37 @@ Timeouts need a clock that every guardian agrees on. Each guardian votes with it
 
 This means time moves in steps of one minute and a timeout is never exact. Clients read the time with the `consensus_unix_time` endpoint, so the checks a client does before it submits can be a bit off. The federation always decides with its own time.
 
+### Federation fee
+One fee, charged once, **when the contract is created**. Everything after that is free.
+
+| Action | Fee |
+|---|---|
+| Create escrow | `base + per_key × keys` |
+| Release, refund, engage, ruling, fallback, swap, claim | none |
+
+**Why at creation?**
+- A contract and one index row per key are stored forever. Creating it is the only action that adds permanent data.
+- Later actions only update that row, a bounded number of times, so the creation fee covers the whole life of the contract.
+- Free later actions mean a client with an empty wallet can still release or claim (see [delegated authorization](#delegated-authorization)).
+- Claims can be tiny (an arbiter fee split between 16 keys), a fee on them could eat the whole entry.
+
+**How much?**
+- `keys` = funder, recipient, arbiter, fee keys, plus the arbiter and fee keys of every successor (`all_keys().len()`).
+- Defaults: `base` 1 sat, `per_key` 100 msat. A contract with 4 keys pays 1.4 sat. Set in `EscrowFeeConsensus`.
+- It doesn't depend on `amount`: a 1 sat escrow takes the same space as a 1 BTC one.
+
+**Who pays?** The client that creates the escrow pays `amount + fee`.
+**Quote the fee before the user pays**
+```rust
+let quote = escrow.create_escrow_fee_quote(amount, num_keys).await?;
+// user needs: amount + quote.total_fee
+```
+- `escrow_fee` is the escrow module's fee. `total_fee` is the whole transaction, including mint fees on the notes spent and the change. Show `amount + total_fee`.
+- `num_keys = 3 + fee_keys + Σ(1 + successor_fee_keys)`
+- RPC: `get_creation_fee_quote { amount, num_keys }`
+
 ### Creating an escrow - User Client
-- [EscrowClientModule::create_escrow](../escrow-client/src/lib.rs) - sets the `timeout` to the federation time plus the requested duration, computes the contract hash, picks a `escrow_id`, validates the contract and submits a transaction with the contract as an output. The output takes `amount` from the funder's ecash.
+- [EscrowClientModule::create_escrow](../escrow-client/src/lib.rs) - sets the `timeout` to the federation time plus the requested duration, computes the contract hash, picks a `escrow_id`, validates the contract and submits a transaction with the contract as an output. The output takes amount plus the federation fee from the funder's ecash.
 - The funder gives the `escrow_id` to the recipient outside of the federation. Before doing any work, the recipient checks every term: the keys, amount, arbiter_fee, arbiter_fee_key, timeout, resolution_period and default_fallback. The funder chooses all of them and the federation can’t know what was agreed.
 - `funder_key` is optional. If it is given, that key is the funder. It doesn't have to sign anything to create the escrow, the ecash comes from the client that submits.
 

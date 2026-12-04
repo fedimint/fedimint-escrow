@@ -35,6 +35,9 @@ pub const MAX_FEE_PARTICIPANTS: usize = 16;
 
 pub const MAX_SWAPS: usize = 3;
 
+/// Smallest amount an escrow can lock.
+pub const MIN_ESCROW_AMOUNT: Amount = Amount::from_msats(1_000);
+
 // tags
 const CONTRACT_HASH_TAG_V1: &[u8] = b"fedimint_escrow_contract_hash_v1";
 const RESOLUTION_MESSAGE_TAG_V1: &[u8] = b"fedimint_escrow_resolution_message_v1";
@@ -951,6 +954,8 @@ pub enum EscrowInputError {
 pub enum EscrowOutputError {
     #[error("Contract hash mismatch")]
     ContractHashMismatch,
+    #[error("Amount does not cover the creation fee")]
+    AmountBelowCreationFee,
     #[error("Contract already exists")]
     AlreadyExists,
     #[error("Invalid input found {0}")]
@@ -963,8 +968,8 @@ pub enum EscrowOutputError {
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, thiserror::Error, Encodable, Decodable)]
 pub enum EscrowContractValidationError {
-    #[error("amount must be greater than zero")]
-    ZeroAmount,
+    #[error("amount is below the minimum escrow amount")]
+    InvalidAmount,
 
     #[error("arbiter fee must be less than the escrow amount")]
     InvalidArbiterFee,
@@ -1204,8 +1209,8 @@ pub fn validate_contract_fields(
     contract: &EscrowContract,
     now: u64,
 ) -> Result<(), EscrowContractValidationError> {
-    if contract.amount == Amount::ZERO {
-        return Err(EscrowContractValidationError::ZeroAmount);
+    if contract.amount < MIN_ESCROW_AMOUNT {
+        return Err(EscrowContractValidationError::InvalidAmount);
     }
 
     if contract.arbiter_fee >= contract.amount {

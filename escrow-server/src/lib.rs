@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fedimint_core::config::{
     ServerModuleConfig, ServerModuleConsensusConfig, TypedServerModuleConfig,
+    TypedServerModuleConsensusConfig,
 };
 use fedimint_core::core::ModuleInstanceId;
 use fedimint_core::db::{DatabaseTransaction, DatabaseVersion, IDatabaseTransactionOpsCoreTyped};
@@ -18,6 +19,7 @@ use fedimint_core::{
 };
 use fedimint_escrow_common::config::{
     EscrowClientConfig, EscrowConfig, EscrowConfigConsensus, EscrowConfigPrivate,
+    EscrowFeeConsensus,
 };
 use fedimint_escrow_common::endpoint_constants::{
     CONSENSUS_UNIX_TIME_ENDPOINT, GET_CLAIM_AMOUNT_ENDPOINT, GET_CONTRACT_ENDPOINT, GetClaimAmount,
@@ -155,7 +157,9 @@ impl ServerModuleInit for EscrowInit {
             .map(|&peer| {
                 let config = EscrowConfig {
                     private: EscrowConfigPrivate,
-                    consensus: EscrowConfigConsensus,
+                    consensus: EscrowConfigConsensus {
+                        fee_consensus: EscrowFeeConsensus::default(),
+                    },
                 };
                 (peer, config.to_erased())
             })
@@ -164,9 +168,12 @@ impl ServerModuleInit for EscrowInit {
 
     fn get_client_config(
         &self,
-        _config: &ServerModuleConsensusConfig,
+        config: &ServerModuleConsensusConfig,
     ) -> anyhow::Result<EscrowClientConfig> {
-        Ok(EscrowClientConfig)
+        let config = EscrowConfigConsensus::from_erased(config)?;
+        Ok(EscrowClientConfig {
+            fee_consensus: config.fee_consensus,
+        })
     }
 
     async fn distributed_gen(
@@ -176,7 +183,9 @@ impl ServerModuleInit for EscrowInit {
     ) -> anyhow::Result<ServerModuleConfig> {
         Ok(EscrowConfig {
             private: EscrowConfigPrivate,
-            consensus: EscrowConfigConsensus,
+            consensus: EscrowConfigConsensus {
+                fee_consensus: EscrowFeeConsensus::default(),
+            },
         }
         .to_erased())
     }
@@ -318,12 +327,21 @@ impl ServerModule for Escrow {
             &EscrowOutputOutcome::new_v0(),
         )
         .await;
+        let fee = self
+            .cfg
+            .consensus
+            .fee_consensus
+            .creation_fee(contract.all_keys().len());
 
-        debug!(target: LOG_MODULE_ESCROW, "Escrow contract stored successfully for escrow_id: {:?}",contract.escrow_id);
+        if contract.amount <= fee {
+            return Err(EscrowOutputError::AmountBelowCreationFee);
+        }
+
+        debug!(target: LOG_MODULE_ESCROW, "Escrow contract stored successfully for escrow_id: {:?}", contract.escrow_id);
 
         Ok(TransactionItemAmounts {
             amounts: Amounts::new_bitcoin(contract.amount),
-            fees: Amounts::ZERO,
+            fees: Amounts::new_bitcoin(fee),
         })
     }
 

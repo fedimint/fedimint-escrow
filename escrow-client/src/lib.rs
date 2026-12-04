@@ -15,7 +15,7 @@ use fedimint_client_module::oplog::{OperationLogEntry, UpdateStreamOrOutcome};
 use fedimint_client_module::sm::{Context, DynState, ModuleNotifier, State, StateTransition};
 use fedimint_client_module::transaction::{
     ClientInput, ClientInputBundle, ClientInputSM, ClientOutput, ClientOutputBundle,
-    ClientOutputSM, TransactionBuilder,
+    ClientOutputSM, FeeQuoteRequest, TransactionBuilder,
 };
 use fedimint_client_module::{
     Account, ClientModuleError, DynGlobalClientContext, sm_enum_variant_translation,
@@ -317,8 +317,15 @@ impl ClientModule for EscrowClientModule {
         Some(Amounts::ZERO)
     }
 
-    fn output_fee(&self, _amount: &Amounts, _output: &EscrowOutput) -> Option<Amounts> {
-        Some(Amounts::ZERO)
+    fn output_fee(&self, _amount: &Amounts, output: &EscrowOutput) -> Option<Amounts> {
+        match output {
+            EscrowOutput::V0(o) => Some(Amounts::new_bitcoin(
+                self.cfg
+                    .fee_consensus
+                    .creation_fee(o.contract.all_keys().len()),
+            )),
+            EscrowOutput::Default { .. } => None,
+        }
     }
 
     #[cfg(feature = "cli")]
@@ -438,6 +445,11 @@ impl ClientModule for EscrowClientModule {
                 "sign_resolution_message" => {
                     let req: SignResolutionMessageRequest =serde_json::from_value(request)?;
                     let result = self.sign_resolution_message(req.escrow_id,req.outcome).await?;
+                    yield serde_json::to_value(result)?;
+                }
+                "get_creation_fee_quote"=>{
+                    let req: CreationFeeQuoteRequest=serde_json::from_value(request)?;
+                    let result=self.get_escrow_fee_quote(req.amount, req.num_keys).await?;
                     yield serde_json::to_value(result)?;
                 }
                 "digest_to_sign" => {
@@ -610,6 +622,23 @@ pub struct CreateContractResponse {
     pub escrow_id: EscrowId,
     pub contract_hash: ContractHash,
     pub timeout: u64,
+}
+
+/// What it costs to create an escrow, on top of `amount`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CreationFeeQuote {
+    /// The escrow module's own fee.
+    pub escrow_fee: Amount,
+    /// The fee of the whole transaction: the escrow fee plus the mint fees
+    /// on the notes spent and on the change. The user pays `amount +
+    /// total_fee`.
+    pub total_fee: Amount,
+}
+
+#[derive(Deserialize)]
+struct CreationFeeQuoteRequest {
+    amount: Amount,
+    num_keys: usize,
 }
 
 /// A persisted FROST arbiter consortium session.
@@ -877,6 +906,39 @@ impl EscrowClientModule {
             timeout: timeout_deadline,
         };
         Ok(result)
+    }
+
+    /// The escrow fee for a contract with `num_keys` keys: funder, recipient,
+    /// arbiter, the fee keys, and the arbiter and fee keys of every successor.
+    pub fn creation_fee(&self, num_keys: usize) -> Amount {
+        self.cfg.fee_consensus.creation_fee(num_keys)
+    }
+
+    pub async fn get_escrow_fee_quote(
+        &self,
+        amount: Amount,
+        num_keys: usize,
+    ) -> anyhow::Result<CreationFeeQuote> {
+        let escrow_fee = self.creation_fee(num_keys);
+        let operation_id = OperationId::new_random();
+        let quote = self
+            .client_ctx
+            .fee_quote(
+                operation_id,
+                FeeQuoteRequest {
+                    input_amount: Amounts::ZERO,
+                    input_fee: Amounts::ZERO,
+                    output_amount: Amounts::new_bitcoin(amount),
+                    output_fee: Amounts::new_bitcoin(escrow_fee),
+                    account: Account::Primary,
+                },
+            )
+            .await?;
+
+        Ok(CreationFeeQuote {
+            escrow_fee,
+            total_fee: quote.total().get_bitcoin(),
+        })
     }
 
     /// Resolves an escrow contract.

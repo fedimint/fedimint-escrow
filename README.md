@@ -151,4 +151,4 @@ Bug reports, questions and pull requests are welcome. Please read [CONTRIBUTING.
 
 ## License
 
-[MIT License](LICENSE.md)
+[MIT License](LICENSE)

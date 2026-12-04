@@ -5,6 +5,7 @@ use fedimint_core::secp256k1::schnorr::Signature;
 use fedimint_core::secp256k1::{Keypair, PublicKey, Secp256k1, SecretKey};
 use fedimint_core::{Amount, BitcoinHash, secp256k1};
 
+use crate::config::EscrowFeeConsensus;
 use crate::rules::{AcceptedResolution, Settlement, check_resolution};
 use crate::{
     ContractHash, EscrowContract, EscrowContractValidationError, EscrowId, EscrowInputError,
@@ -1249,4 +1250,39 @@ fn resolved_contract_cannot_transition_again() {
             Err(EscrowInputError::InvalidStateTransition)
         );
     }
+}
+
+#[test]
+fn creation_fee_counts_every_key_in_the_contract() {
+    let fee = EscrowFeeConsensus::default();
+
+    assert_eq!(fee.creation_fee(contract().all_keys().len()), msats(1_400));
+    assert_eq!(
+        fee.creation_fee(swap_contract().all_keys().len()),
+        msats(1_600)
+    );
+    assert_eq!(
+        fee.creation_fee(two_swap_contract().all_keys().len()),
+        msats(1_800)
+    );
+}
+
+#[test]
+fn creation_fee_of_the_biggest_contract_is_bounded() {
+    let successors = (0..MAX_SWAPS as u8)
+        .map(|i| SuccessorArbiter {
+            arbiter_key: pk(30 + i * 20),
+            arbiter_fee_key: (0..16u8).map(|j| pk(31 + i * 20 + j)).collect(),
+            arbiter_fee: msats(1_000),
+        })
+        .collect();
+    let mut c = with_successors(successors);
+    c.arbiter_fee_key = (10..26u8).map(pk).collect();
+
+    assert_eq!(validate_contract_fields(&c, 0), Ok(()));
+    assert_eq!(c.all_keys().len(), 70);
+    assert_eq!(
+        EscrowFeeConsensus::default().creation_fee(c.all_keys().len()),
+        msats(8_000)
+    );
 }

@@ -7,7 +7,9 @@ use fedimint_core::module::registry::ModuleRegistry;
 use fedimint_core::secp256k1::schnorr::Signature;
 use fedimint_core::secp256k1::{Keypair, Message, Parity, PublicKey, Secp256k1};
 use fedimint_core::{Amount, BitcoinHash, InPoint, NumPeers, OutPoint, PeerId, TransactionId};
-use fedimint_escrow_common::config::{EscrowConfig, EscrowConfigConsensus, EscrowConfigPrivate};
+use fedimint_escrow_common::config::{
+    EscrowConfig, EscrowConfigConsensus, EscrowConfigPrivate, EscrowFeeConsensus,
+};
 use fedimint_escrow_common::{
     ClaimPool, ContractHash, EscrowConsensusItem, EscrowContract, EscrowContractValidationError,
     EscrowId, EscrowInput, EscrowInputError, EscrowOutput, EscrowOutputError, EscrowStatus,
@@ -24,7 +26,9 @@ fn make_escrow() -> Escrow {
     Escrow {
         cfg: EscrowConfig {
             private: EscrowConfigPrivate,
-            consensus: EscrowConfigConsensus,
+            consensus: EscrowConfigConsensus {
+                fee_consensus: EscrowFeeConsensus::default(),
+            },
         },
         num_peers: NumPeers::from(1usize),
     }
@@ -145,7 +149,8 @@ async fn test_process_output_valid_contract_stored() {
 
     let amounts = result.unwrap();
     assert_eq!(amounts.amounts, Amounts::new_bitcoin(contract.amount));
-    assert_eq!(amounts.fees, Amounts::ZERO);
+    let fee = escrow.cfg.consensus.fee_consensus.creation_fee(4);
+    assert_eq!(amounts.fees, Amounts::new_bitcoin(fee));
 
     // the contract is stored unchanged and still active
     let stored = dbtx
@@ -2879,4 +2884,153 @@ async fn test_consensus_time_needs_threshold_of_votes() {
         .insert_entry(&UnixTimeVoteKey(PeerId::from(3u16)), &400)
         .await;
     assert_eq!(escrow.consensus_unix_time(&mut module_dbtx).await, 200);
+}
+
+#[test_log::test(tokio::test)]
+async fn test_process_output_fee_grows_with_the_number_of_keys() {
+    let escrow = make_escrow();
+    let db = Database::new(MemDatabase::new(), ModuleRegistry::default());
+    let funder_kp = make_keypair();
+    let recipient_kp = make_keypair();
+    let arbiter_kp = make_keypair();
+    let fee_kp = make_keypair();
+    let swap_arbiter_kp = make_keypair();
+    let swap_fee_kp = make_keypair();
+    // funder, recipient, arbiter, fee key, successor and its fee key: 6 keys
+    let contract = make_contract(
+        &funder_kp,
+        &recipient_kp,
+        &arbiter_kp,
+        &fee_kp,
+        Amount::from_sats(1000),
+        Amount::from_sats(20),
+        10_000,
+        3_600,
+        FallbackPolicy::SwapArbiter {
+            successors: vec![SuccessorArbiter {
+                arbiter_key: swap_arbiter_kp.public_key(),
+                arbiter_fee_key: vec![swap_fee_kp.public_key()],
+                arbiter_fee: Amount::from_sats(30),
+            }],
+        },
+    );
+    let output = EscrowOutput::new_v0(contract);
+
+    let mut dbtx = db.begin_transaction_nc().await;
+    let result = escrow
+        .process_output(
+            &mut dbtx.to_ref_with_prefix_module_id(42).0.into_nc(),
+            &output,
+            dummy_out_point(),
+        )
+        .await
+        .unwrap();
+
+    let fee_consensus = &escrow.cfg.consensus.fee_consensus;
+    assert_eq!(
+        result.fees,
+        Amounts::new_bitcoin(fee_consensus.creation_fee(6))
+    );
+    assert!(result.fees.get_bitcoin() > fee_consensus.creation_fee(4));
+}
+
+#[test_log::test(tokio::test)]
+async fn test_inputs_never_carry_a_fee() {
+    let mut escrow = make_escrow();
+    escrow.cfg.consensus.fee_consensus = EscrowFeeConsensus {
+        base: Amount::from_sats(100),
+        per_key: Amount::from_sats(100),
+    };
+    let db = Database::new(MemDatabase::new(), ModuleRegistry::default());
+    let funder_kp = make_keypair();
+    let recipient_kp = make_keypair();
+    let arbiter_kp = make_keypair();
+    let fee_kp = make_keypair();
+    let contract = make_contract(
+        &funder_kp,
+        &recipient_kp,
+        &arbiter_kp,
+        &fee_kp,
+        Amount::from_sats(1000),
+        Amount::from_sats(20),
+        10_000,
+        3_600,
+        FallbackPolicy::Refund,
+    );
+
+    let mut dbtx = db.begin_transaction_nc().await;
+    let mut module_dbtx = dbtx.to_ref_with_prefix_module_id(42).0.into_nc();
+    module_dbtx
+        .insert_entry(&EscrowContractKey(contract.escrow_id), &contract)
+        .await;
+
+    let release = EscrowInput::new_v0(
+        contract.escrow_id,
+        Resolution::FunderRelease {
+            funder_signature: sign_release(&funder_kp, &contract),
+        },
+    );
+    let meta = escrow
+        .process_input(&mut module_dbtx, &release, dummy_in_point())
+        .await
+        .unwrap();
+    assert_eq!(meta.amount.fees, Amounts::ZERO);
+
+    // a claim pays out its full entry
+    let pool = ClaimPool {
+        escrow_id: contract.escrow_id,
+        claimer: vec![(recipient_kp.public_key(), Amount::from_sats(980))],
+    };
+    module_dbtx
+        .insert_entry(&ClaimPoolKey(contract.escrow_id), &pool)
+        .await;
+    let claim = EscrowInput::new_v0(
+        contract.escrow_id,
+        Resolution::ClaimPayout {
+            claimer_pubkey: recipient_kp.public_key(),
+        },
+    );
+    let meta = escrow
+        .process_input(&mut module_dbtx, &claim, dummy_in_point())
+        .await
+        .unwrap();
+    assert_eq!(meta.amount.fees, Amounts::ZERO);
+    assert_eq!(
+        meta.amount.amounts,
+        Amounts::new_bitcoin(Amount::from_sats(980))
+    );
+}
+
+#[test_log::test(tokio::test)]
+async fn test_process_output_amount_not_above_creation_fee_rejected() {
+    let mut escrow = make_escrow();
+    escrow.cfg.consensus.fee_consensus = EscrowFeeConsensus {
+        base: Amount::from_sats(5),
+        per_key: Amount::ZERO,
+    };
+    let db = Database::new(MemDatabase::new(), ModuleRegistry::default());
+    // the amount is exactly the fee
+    let contract = make_contract(
+        &make_keypair(),
+        &make_keypair(),
+        &make_keypair(),
+        &make_keypair(),
+        Amount::from_sats(5),
+        Amount::ZERO,
+        10_000,
+        3_600,
+        FallbackPolicy::Refund,
+    );
+    let output = EscrowOutput::new_v0(contract);
+
+    let mut dbtx = db.begin_transaction_nc().await;
+    let result = escrow
+        .process_output(
+            &mut dbtx.to_ref_with_prefix_module_id(42).0.into_nc(),
+            &output,
+            dummy_out_point(),
+        )
+        .await;
+
+    assert_matches!(result, Err(EscrowOutputError::AmountBelowCreationFee));
 }
