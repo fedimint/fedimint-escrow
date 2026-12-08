@@ -1,7 +1,5 @@
 use fedimint_core::encoding::{Decodable, Encodable};
-use fedimint_core::{Amount, TransactionId, impl_db_lookup, impl_db_record};
-use fedimint_escrow_common::EscrowId;
-use serde::{Deserialize, Serialize};
+use fedimint_core::{impl_db_lookup, impl_db_record};
 use strum_macros::EnumIter;
 
 use crate::frost::session::{FrostDkgSession, FrostDkgSessionRecord, SessionId};
@@ -49,23 +47,3 @@ impl_db_lookup!(
     key = FrostDkgSessionRecordkey,
     query_prefix = FrostDkgSessionRecordPrefix
 );
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EscrowOperationMeta {
-    pub escrow_id: EscrowId,
-    pub amount: Amount,
-    pub action: EscrowAction,
-    pub txid: TransactionId,
-    pub out_point_indices: Vec<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum EscrowAction {
-    Refunded,
-    Released,
-    Split,
-    Created,
-    ArbiterEngaged,
-    ArbiterSwapped,
-    Claimed,
-}

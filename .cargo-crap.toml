@@ -1,6 +1,6 @@
 # Shared cargo-crap defaults for local runs and CI gates.
 # CLI arguments take precedence over this file.
-default-excludes = ["benches/**", "examples/**", "tests/**"]
+default-excludes = ["tests/**", "**/tests.rs"]
 epsilon = 0.01
 missing = "pessimistic"
 sort = "crap"

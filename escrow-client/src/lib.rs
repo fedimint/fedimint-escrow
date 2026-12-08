@@ -29,7 +29,9 @@ use fedimint_core::runtime::{sleep, spawn};
 use fedimint_core::secp256k1::schnorr::Signature;
 use fedimint_core::secp256k1::{self, Keypair, Message, PublicKey, Secp256k1, schnorr};
 use fedimint_core::util::BoxStream;
-use fedimint_core::{Amount, OutPoint, apply, async_trait_maybe_send, push_db_pair_items};
+use fedimint_core::{
+    Amount, OutPoint, TransactionId, apply, async_trait_maybe_send, push_db_pair_items,
+};
 use fedimint_derive_secret::{ChildId, DerivableSecret};
 use fedimint_escrow_common::config::EscrowClientConfig;
 use fedimint_escrow_common::endpoint_constants::{
@@ -49,8 +51,8 @@ use strum::IntoEnumIterator;
 
 use crate::api::EscrowFederationApi;
 use crate::client_db::{
-    DbKeyPrefix, EscrowAction, EscrowOperationMeta, FrostDkgSessionKey, FrostDkgSessionPrefix,
-    FrostDkgSessionRecordPrefix, FrostDkgSessionRecordkey,
+    DbKeyPrefix, FrostDkgSessionKey, FrostDkgSessionPrefix, FrostDkgSessionRecordPrefix,
+    FrostDkgSessionRecordkey,
 };
 use crate::frost::binding::{PeerBinding, verify_peers};
 use crate::frost::dkg::{DkgError, DkgResult};
@@ -146,6 +148,26 @@ enum EscrowChildKeys {
     IrohKey = 3,
     DkgStateKey = 4,
     SubmitterKey = 5,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EscrowOperationMeta {
+    pub escrow_id: EscrowId,
+    pub amount: Amount,
+    pub action: EscrowAction,
+    pub txid: TransactionId,
+    pub out_point_indices: Vec<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum EscrowAction {
+    Refunded,
+    Released,
+    Split,
+    Created,
+    ArbiterEngaged,
+    ArbiterSwapped,
+    Claimed,
 }
 
 #[derive(Clone)]
@@ -451,6 +473,10 @@ impl ClientModule for EscrowClientModule {
                     let req: CreationFeeQuoteRequest=serde_json::from_value(request)?;
                     let result=self.get_escrow_fee_quote(req.amount, req.num_keys).await?;
                     yield serde_json::to_value(result)?;
+                }
+                "federation_unix_time"=>{
+                    let time=self.federation_unix_time().await?;
+                    yield serde_json::to_value(time)?;
                 }
                 "digest_to_sign" => {
                     let req: DigestRequest = serde_json::from_value(request)?;
@@ -1550,7 +1576,7 @@ impl EscrowClientModule {
             .await?)
     }
 
-    async fn federation_unix_time(&self) -> anyhow::Result<u64> {
+    pub async fn federation_unix_time(&self) -> anyhow::Result<u64> {
         Ok(self.client_ctx.module_api().consensus_unix_time().await?)
     }
 
