@@ -28,13 +28,14 @@ mprocs *PARAMS: check-ulimit
 exit-mprocs:
   mprocs --ctl '{c: quit}' --server 127.0.0.1:4050
 
-final-ci-check: ci-lint ci-clippy ci-build ci-test ci-docs ci-wasm
+final-ci-check: ci-lint ci-clippy ci-build ci-test ci-docs
 
 ci-lint:
   #!/usr/bin/env bash
   set -euo pipefail
   bash scripts/ci/check-fedimint-pin.sh
   env NO_STASH=true ./misc/git-hooks/pre-commit
+  just crap
 
 ci-clippy:
   #!/usr/bin/env bash

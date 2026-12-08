@@ -1209,6 +1209,26 @@ pub fn validate_contract_fields(
     contract: &EscrowContract,
     now: u64,
 ) -> Result<(), EscrowContractValidationError> {
+    check_terms(contract, now)?;
+
+    let mut seen = std::collections::HashSet::new();
+    insert_distinct(
+        &mut seen,
+        [
+            &contract.funder_key,
+            &contract.recipient_key,
+            &contract.arbiter_key,
+        ]
+        .into_iter()
+        .chain(contract.arbiter_fee_key.iter()),
+    )?;
+    check_fee_keys(contract.arbiter_fee, &contract.arbiter_fee_key)?;
+
+    check_successors(contract, &mut seen)?;
+    check_deadlines(contract)
+}
+
+fn check_terms(contract: &EscrowContract, now: u64) -> Result<(), EscrowContractValidationError> {
     if contract.amount < MIN_ESCROW_AMOUNT {
         return Err(EscrowContractValidationError::InvalidAmount);
     }
@@ -1232,49 +1252,58 @@ pub fn validate_contract_fields(
     if contract.status != EscrowStatus::Active {
         return Err(EscrowContractValidationError::InvalidStatus);
     }
+    Ok(())
+}
 
-    let mut seen = std::collections::HashSet::new();
-    for key in [
-        &contract.funder_key,
-        &contract.recipient_key,
-        &contract.arbiter_key,
-    ]
-    .into_iter()
-    .chain(contract.arbiter_fee_key.iter())
-    {
+fn insert_distinct<'a>(
+    seen: &mut std::collections::HashSet<fedimint_core::bitcoin::XOnlyPublicKey>,
+    keys: impl IntoIterator<Item = &'a PublicKey>,
+) -> Result<(), EscrowContractValidationError> {
+    for key in keys {
         if !seen.insert(x_only(key)) {
             return Err(EscrowContractValidationError::DuplicateKeys);
         }
     }
-    if contract.arbiter_fee > Amount::ZERO && contract.arbiter_fee_key.is_empty() {
+    Ok(())
+}
+
+fn check_fee_keys(
+    fee: Amount,
+    fee_keys: &[PublicKey],
+) -> Result<(), EscrowContractValidationError> {
+    if fee > Amount::ZERO && fee_keys.is_empty() {
         return Err(EscrowContractValidationError::MissingArbiterFeeKeys);
     }
-    if contract.arbiter_fee_key.len() > MAX_FEE_PARTICIPANTS {
+    if fee_keys.len() > MAX_FEE_PARTICIPANTS {
         return Err(EscrowContractValidationError::InvalidInput);
     }
+    Ok(())
+}
 
-    if let FallbackPolicy::SwapArbiter { successors } = &contract.default_fallback {
-        if successors.is_empty() || successors.len() > MAX_SWAPS {
-            return Err(EscrowContractValidationError::InvalidInput);
-        }
-        for s in successors {
-            if s.arbiter_fee >= contract.amount {
-                return Err(EscrowContractValidationError::InvalidArbiterFee);
-            }
-            if s.arbiter_fee > Amount::ZERO && s.arbiter_fee_key.is_empty() {
-                return Err(EscrowContractValidationError::MissingArbiterFeeKeys);
-            }
-            if s.arbiter_fee_key.len() > MAX_FEE_PARTICIPANTS {
-                return Err(EscrowContractValidationError::InvalidInput);
-            }
-            for key in std::iter::once(&s.arbiter_key).chain(s.arbiter_fee_key.iter()) {
-                if !seen.insert(x_only(key)) {
-                    return Err(EscrowContractValidationError::DuplicateKeys);
-                }
-            }
-        }
+fn check_successors(
+    contract: &EscrowContract,
+    seen: &mut std::collections::HashSet<fedimint_core::bitcoin::XOnlyPublicKey>,
+) -> Result<(), EscrowContractValidationError> {
+    let FallbackPolicy::SwapArbiter { successors } = &contract.default_fallback else {
+        return Ok(());
+    };
+    if successors.is_empty() || successors.len() > MAX_SWAPS {
+        return Err(EscrowContractValidationError::InvalidInput);
     }
+    for s in successors {
+        if s.arbiter_fee >= contract.amount {
+            return Err(EscrowContractValidationError::InvalidArbiterFee);
+        }
+        check_fee_keys(s.arbiter_fee, &s.arbiter_fee_key)?;
+        insert_distinct(
+            seen,
+            std::iter::once(&s.arbiter_key).chain(s.arbiter_fee_key.iter()),
+        )?;
+    }
+    Ok(())
+}
 
+fn check_deadlines(contract: &EscrowContract) -> Result<(), EscrowContractValidationError> {
     if contract.resolution_period < MIN_PERIOD {
         return Err(EscrowContractValidationError::InvalidResolutionTimeout);
     }

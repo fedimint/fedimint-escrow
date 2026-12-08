@@ -3,13 +3,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use fedimint_core::runtime::{sleep, spawn, timeout};
-use fedimint_core::secp256k1::{self, Message, schnorr};
+use fedimint_core::secp256k1::{self, Message, PublicKey, schnorr};
 use fedimint_core::time::{duration_since_epoch, now};
 use fedimint_escrow_common::{EscrowId, Outcome};
 use frost_secp256k1_tr as frost;
 use frost_secp256k1_tr::Identifier;
 use frost_secp256k1_tr::keys::{KeyPackage, PublicKeyPackage};
-use frost_secp256k1_tr::round1::SigningCommitments;
+use frost_secp256k1_tr::round1::{SigningCommitments, SigningNonces};
 use frost_secp256k1_tr::round2::SignatureShare;
 use futures::future::{join_all, try_join_all};
 use rand::rngs::OsRng;
@@ -330,7 +330,6 @@ pub async fn sign_as_signer<T: SigningTransport + 'static>(
     }
 
     let deadline = now().checked_add(timeout).ok_or(SigningError::Timeout)?;
-    let min_signers = *key_package.min_signers() as usize;
     let caller_decision_hash = decision_hash_for(caller_outcome);
 
     // the nonces are used for a single share and never stored
@@ -357,56 +356,99 @@ pub async fn sign_as_signer<T: SigningTransport + 'static>(
 
         match message {
             ArbiterMessage::Request { signing_package } if from == *coordinator => {
-                let package = frost::SigningPackage::deserialize(&signing_package)?;
-
-                // the package belongs to an earlier attempt
-                if package.signing_commitments().get(&mux.caller) != Some(&commitments) {
-                    continue;
+                let share = make_signature_share(
+                    mux.caller,
+                    &mux.participants,
+                    key_package,
+                    &commitments,
+                    &mut nonces,
+                    &caller_decision_hash,
+                    &signing_package,
+                )?;
+                if let Some(share) = share {
+                    mux.send(
+                        coordinator,
+                        escrow_id,
+                        ArbiterMessage::Share {
+                            commitments: commitments_bytes.clone(),
+                            share: share.serialize(),
+                        },
+                    )
+                    .await?;
+                    share_sent = true;
                 }
-                if package.signing_commitments().len() < min_signers
-                    || package
-                        .signing_commitments()
-                        .keys()
-                        .any(|id| !mux.participants.contains(id))
-                {
-                    return Err(SigningError::InvalidPackage("bad set of signers"));
-                }
-
-                if package.message() != caller_decision_hash.as_slice() {
-                    return Err(SigningError::MessageMismatch);
-                }
-
-                let Some(nonces) = nonces.take() else {
-                    continue;
-                };
-                let share = frost::round2::sign(&package, &nonces, key_package)?;
-                mux.send(
-                    coordinator,
-                    escrow_id,
-                    ArbiterMessage::Share {
-                        commitments: commitments_bytes.clone(),
-                        share: share.serialize(),
-                    },
-                )
-                .await?;
-                share_sent = true;
             }
             // verified against the consortium key, so any arbiter can send it
             ArbiterMessage::Finished { outcome, signature } => {
-                if let Ok(frost_signature) = frost::Signature::deserialize(&signature)
-                    && key_package
-                        .verifying_key()
-                        .verify(&decision_hash_for(outcome), &frost_signature)
-                        .is_ok()
-                    && let Ok(signature) = schnorr::Signature::from_slice(&signature)
+                if let Some(result) =
+                    verified_result(key_package, outcome, &signature, &decision_hash_for)
                 {
-                    return Ok(SignerOutcome::Final { outcome, signature });
+                    return Ok(result);
                 }
             }
             _ => {}
         }
     }
 }
+
+/// Checks the signing package of the coordinator and makes our share of it.
+///
+/// `Ok(None)` means "ignore this package": it belongs to an earlier attempt
+/// (our commitment isn't in it) or our nonces were already used.
+fn make_signature_share(
+    caller: Identifier,
+    participants: &BTreeSet<Identifier>,
+    key_package: &KeyPackage,
+    commitments: &SigningCommitments,
+    nonces: &mut Option<SigningNonces>,
+    expected_message: &[u8; 32],
+    signing_package: &[u8],
+) -> Result<Option<SignatureShare>, SigningError> {
+    let package = frost::SigningPackage::deserialize(signing_package)?;
+
+    // the package belongs to an earlier attempt
+    if package.signing_commitments().get(&caller) != Some(commitments) {
+        return Ok(None);
+    }
+    let min_signers = *key_package.min_signers() as usize;
+    if package.signing_commitments().len() < min_signers
+        || package
+            .signing_commitments()
+            .keys()
+            .any(|id| !participants.contains(id))
+    {
+        return Err(SigningError::InvalidPackage("bad set of signers"));
+    }
+
+    if package.message() != expected_message.as_slice() {
+        return Err(SigningError::MessageMismatch);
+    }
+
+    let Some(nonces) = nonces.take() else {
+        return Ok(None);
+    };
+    Ok(Some(frost::round2::sign(&package, &nonces, key_package)?))
+}
+
+/// The result an arbiter announced, if its signature verifies against the
+/// consortium key.
+fn verified_result(
+    key_package: &KeyPackage,
+    outcome: Outcome,
+    signature: &[u8],
+    decision_hash_for: &impl Fn(Outcome) -> [u8; 32],
+) -> Option<SignerOutcome> {
+    let frost_signature = frost::Signature::deserialize(signature).ok()?;
+    key_package
+        .verifying_key()
+        .verify(&decision_hash_for(outcome), &frost_signature)
+        .ok()?;
+    let signature = schnorr::Signature::from_slice(signature).ok()?;
+    Some(SignerOutcome::Final { outcome, signature })
+}
+
+/// The votes of the arbiters: the outcome each wants and its commitment.
+type Votes = BTreeMap<Identifier, (Outcome, SigningCommitments)>;
 
 /// Collects the votes of the arbiters and signs the outcome that got
 /// `min_signers` of them. Votes too, and signs if its vote wins.
@@ -428,59 +470,30 @@ pub async fn sign_as_coordinator<T: SigningTransport + 'static>(
         return Err(SigningError::InvalidOutcome);
     }
 
-    let min_signers = *key_package.min_signers() as usize;
+    let min_signers = *key_package.min_signers();
     let deadline = now().checked_add(timeout).ok_or(SigningError::Timeout)?;
     let consortium_pubkey = FrostDkgSessionRecord::consortium_pubkey(pubkey_package)?;
 
     let (caller_nonces, caller_commitments) =
         frost::round1::commit(key_package.signing_share(), &mut OsRng);
-    let mut votes = BTreeMap::new();
-    votes.insert(mux.caller, (caller_outcome, caller_commitments));
 
-    let winner = loop {
-        let outcomes: Vec<Outcome> = votes.values().map(|(outcome, _)| *outcome).collect();
-        if let Some(winner) = pick_outcome(&outcomes, min_signers as u16) {
-            break winner;
-        }
+    let (winner, votes) = collect_votes(
+        mux,
+        &escrow_id,
+        deadline,
+        min_signers,
+        (caller_outcome, caller_commitments),
+    )
+    .await?;
 
-        let (from, message) = match mux.recv(&escrow_id, deadline).await {
-            Err(SigningError::Timeout) => return Err(SigningError::NoQuorum),
-            other => other?,
-        };
-        let ArbiterMessage::Vote {
-            outcome,
-            commitments,
-            expires_at,
-        } = message
-        else {
-            continue;
-        };
-
-        if expires_at <= now() || expires_at > now() + MAX_VOTE_LIFETIME || !outcome.is_valid() {
-            continue;
-        }
-
-        if let Ok(commitments) = SigningCommitments::deserialize(&commitments) {
-            // the latest vote of an arbiter counts
-            votes.insert(from, (outcome, commitments));
-        }
-    };
-
-    let mut others: Vec<Identifier> = votes
-        .iter()
-        .filter(|(id, (outcome, _))| **id != mux.caller && *outcome == winner)
-        .map(|(id, _)| *id)
-        .collect();
-
-    if !others.is_empty() {
-        let shift = (rotation % others.len() as u64) as usize;
-        others.rotate_left(shift);
-    }
-    let mut signers = others;
-    if caller_outcome == winner {
-        signers.insert(0, mux.caller);
-    }
-    signers.truncate(min_signers);
+    let signers = choose_signers(
+        &votes,
+        mux.caller,
+        winner,
+        caller_outcome,
+        usize::from(min_signers),
+        rotation,
+    );
 
     let commitments: BTreeMap<_, _> = signers.iter().map(|id| (*id, votes[id].1)).collect();
     let decision_hash = decision_hash_for(winner);
@@ -504,8 +517,108 @@ pub async fn sign_as_coordinator<T: SigningTransport + 'static>(
             frost::round2::sign(&package, &caller_nonces, key_package)?,
         );
     }
+    let shares = collect_shares(mux, &escrow_id, deadline, &package, &signers, shares).await?;
+
+    let signature = aggregate_and_verify(
+        &package,
+        &shares,
+        pubkey_package,
+        &consortium_pubkey,
+        decision_hash,
+    )?;
+
+    broadcast_result(mux, escrow_id, winner, &signature).await;
+
+    Ok((winner, signature))
+}
+
+/// Reads votes until one outcome has `min_signers` of them. `caller_vote` is
+/// the vote of this arbiter.
+async fn collect_votes<T: SigningTransport + 'static>(
+    mux: &SigningMux<T>,
+    escrow_id: &EscrowId,
+    deadline: SystemTime,
+    min_signers: u16,
+    caller_vote: (Outcome, SigningCommitments),
+) -> Result<(Outcome, Votes), SigningError> {
+    let mut votes = BTreeMap::new();
+    votes.insert(mux.caller, caller_vote);
+
+    loop {
+        let outcomes: Vec<Outcome> = votes.values().map(|(outcome, _)| *outcome).collect();
+        if let Some(winner) = pick_outcome(&outcomes, min_signers) {
+            return Ok((winner, votes));
+        }
+
+        let (from, message) = match mux.recv(escrow_id, deadline).await {
+            Err(SigningError::Timeout) => return Err(SigningError::NoQuorum),
+            other => other?,
+        };
+        if let Some(vote) = accept_vote(message) {
+            // the latest vote of an arbiter counts
+            votes.insert(from, vote);
+        }
+    }
+}
+
+/// The vote in a message, if it is a vote that is still valid.
+fn accept_vote(message: ArbiterMessage) -> Option<(Outcome, SigningCommitments)> {
+    let ArbiterMessage::Vote {
+        outcome,
+        commitments,
+        expires_at,
+    } = message
+    else {
+        return None;
+    };
+
+    if expires_at <= now() || expires_at > now() + MAX_VOTE_LIFETIME || !outcome.is_valid() {
+        return None;
+    }
+    let commitments = SigningCommitments::deserialize(&commitments).ok()?;
+    Some((outcome, commitments))
+}
+
+/// The arbiters that sign: this one first if it voted for the winner, then the
+/// others that did, starting at a different one for every `rotation`.
+fn choose_signers(
+    votes: &Votes,
+    caller: Identifier,
+    winner: Outcome,
+    caller_outcome: Outcome,
+    min_signers: usize,
+    rotation: u64,
+) -> Vec<Identifier> {
+    let mut others: Vec<Identifier> = votes
+        .iter()
+        .filter(|(id, (outcome, _))| **id != caller && *outcome == winner)
+        .map(|(id, _)| *id)
+        .collect();
+
+    if !others.is_empty() {
+        let shift = (rotation % others.len() as u64) as usize;
+        others.rotate_left(shift);
+    }
+    let mut signers = others;
+    if caller_outcome == winner {
+        signers.insert(0, caller);
+    }
+    signers.truncate(min_signers);
+    signers
+}
+
+/// Reads signature shares until every signer has sent one. `shares` starts with
+/// the share of this arbiter, if it is one of the signers.
+async fn collect_shares<T: SigningTransport + 'static>(
+    mux: &SigningMux<T>,
+    escrow_id: &EscrowId,
+    deadline: SystemTime,
+    package: &frost::SigningPackage,
+    signers: &[Identifier],
+    mut shares: BTreeMap<Identifier, SignatureShare>,
+) -> Result<BTreeMap<Identifier, SignatureShare>, SigningError> {
     while shares.len() < signers.len() {
-        let (from, message) = match mux.recv(&escrow_id, deadline).await {
+        let (from, message) = match mux.recv(escrow_id, deadline).await {
             Err(SigningError::Timeout) => {
                 return Err(SigningError::MissingShares(
                     signers
@@ -517,23 +630,48 @@ pub async fn sign_as_coordinator<T: SigningTransport + 'static>(
             }
             other => other?,
         };
-        let ArbiterMessage::Share { commitments, share } = message else {
-            continue;
-        };
-        // only a share made for the commitment in this package counts
-        if !signers.contains(&from)
-            || shares.contains_key(&from)
-            || package.signing_commitments().get(&from)
-                != SigningCommitments::deserialize(&commitments).ok().as_ref()
-        {
-            continue;
+        if let Some(share) = accept_share(from, message, package, signers, &shares)? {
+            shares.insert(from, share);
         }
-        let share =
-            SignatureShare::deserialize(&share).map_err(|_| SigningError::BadShares(vec![from]))?;
-        shares.insert(from, share);
     }
+    Ok(shares)
+}
 
-    let signature = frost::aggregate(&package, &shares, pubkey_package).map_err(|e| {
+/// The share in a message, if it is the first one of a signer and was made for
+/// the commitment that is in this package.
+fn accept_share(
+    from: Identifier,
+    message: ArbiterMessage,
+    package: &frost::SigningPackage,
+    signers: &[Identifier],
+    shares: &BTreeMap<Identifier, SignatureShare>,
+) -> Result<Option<SignatureShare>, SigningError> {
+    let ArbiterMessage::Share { commitments, share } = message else {
+        return Ok(None);
+    };
+    // only a share made for the commitment in this package counts
+    if !signers.contains(&from)
+        || shares.contains_key(&from)
+        || package.signing_commitments().get(&from)
+            != SigningCommitments::deserialize(&commitments).ok().as_ref()
+    {
+        return Ok(None);
+    }
+    SignatureShare::deserialize(&share)
+        .map(Some)
+        .map_err(|_| SigningError::BadShares(vec![from]))
+}
+
+/// Combines the shares into one signature and checks it the way the federation
+/// will.
+fn aggregate_and_verify(
+    package: &frost::SigningPackage,
+    shares: &BTreeMap<Identifier, SignatureShare>,
+    pubkey_package: &PublicKeyPackage,
+    consortium_pubkey: &PublicKey,
+    decision_hash: [u8; 32],
+) -> Result<schnorr::Signature, SigningError> {
+    let signature = frost::aggregate(package, shares, pubkey_package).map_err(|e| {
         let culprits = e.culprits();
 
         if culprits.is_empty() {
@@ -553,7 +691,17 @@ pub async fn sign_as_coordinator<T: SigningTransport + 'static>(
             &consortium_pubkey.x_only_public_key().0,
         )
         .map_err(|_| SigningError::BadSignature)?;
+    Ok(signature)
+}
 
+/// Tells the other arbiters the decision is signed. Failing to reach one of
+/// them is only logged: the signature is valid either way.
+async fn broadcast_result<T: SigningTransport + 'static>(
+    mux: &SigningMux<T>,
+    escrow_id: EscrowId,
+    winner: Outcome,
+    signature: &schnorr::Signature,
+) {
     let finished = &ArbiterMessage::Finished {
         outcome: winner,
         signature: signature.as_ref().to_vec(),
@@ -569,8 +717,6 @@ pub async fn sign_as_coordinator<T: SigningTransport + 'static>(
             }),
     )
     .await;
-
-    Ok((winner, signature))
 }
 
 /// Signs the decision on an escrow together with the other arbiters of the

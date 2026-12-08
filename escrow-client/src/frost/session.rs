@@ -476,120 +476,173 @@ impl FrostDkgSessionRecord {
         state_key: &StateKey,
     ) -> Result<FrostDkgState, DkgError> {
         match state {
-            FrostDkgState::Created => {
-                let (secret, package) = runner.start_round1(
-                    &self.participant_id,
-                    self.max_signers,
-                    self.min_signers,
-                )?;
-                Ok(FrostDkgState::Round1Started {
-                    round1_secret: state_key.encrypt(
-                        &self.session_id,
-                        "round1_secret",
-                        &secret.serialize().map_err(frost_err)?,
-                    )?,
-                    round1_package: package.serialize().map_err(frost_err)?,
-                })
-            }
+            FrostDkgState::Created => self.step_start_round1(runner, state_key),
             FrostDkgState::Round1Started {
                 round1_secret,
                 round1_package,
             } => {
-                let package = Round1Package::deserialize(round1_package).map_err(frost_err)?;
-                let received = runner
-                    .exchange_round1(
-                        &self.session_id,
-                        &self.participant_id,
-                        &self.participants,
-                        package,
-                    )
-                    .await?;
-                Ok(FrostDkgState::Round1Complete {
-                    round1_secret: round1_secret.clone(),
-                    round1_received: encode_map(&received, |p| p.serialize())?,
-                })
+                self.step_exchange_round1(runner, round1_secret, round1_package)
+                    .await
             }
             FrostDkgState::Round1Complete {
                 round1_secret,
                 round1_received,
             } => {
-                let raw = state_key.decrypt(&self.session_id, "round1_secret", round1_secret)?;
-                let secret = Round1SecretPackage::deserialize(&raw).map_err(frost_err)?;
-                let received = decode_map(round1_received, Round1Package::deserialize)?;
-                let round2 = runner
-                    .run_round2(
-                        &self.session_id,
-                        &self.participants,
-                        &self.participant_id,
-                        secret,
-                        &received,
-                    )
-                    .await?;
-                Ok(FrostDkgState::Round2Complete {
-                    round1_received: round1_received.clone(),
-                    round2_secret: state_key.encrypt(
-                        &self.session_id,
-                        "round2_secret",
-                        &round2
-                            .round2_secret_package
-                            .serialize()
-                            .map_err(frost_err)?,
-                    )?,
-                    round2_received: self.encrypt_map(
-                        state_key,
-                        "round2_in",
-                        encode_map(&round2.round2_received, |p| p.serialize())?,
-                    )?,
-                })
+                self.step_run_round2(runner, state_key, round1_secret, round1_received)
+                    .await
             }
             FrostDkgState::Round2Complete {
                 round1_received,
                 round2_secret,
                 round2_received,
-            } => {
-                let r1 = decode_map(round1_received, Round1Package::deserialize)?;
-                let raw2 = state_key.decrypt(&self.session_id, "round2_secret", round2_secret)?;
-                let secret2 = Round2SecretPackage::deserialize(&raw2).map_err(frost_err)?;
-                let decrypted = self.decrypt_map(state_key, "round2_in", round2_received)?;
-                let r2 = decode_map(&decrypted, Round2Package::deserialize)?;
-
-                let result = runner.finalize(&r1, &secret2, &r2)?;
-                if *result.key_package.min_signers() != self.min_signers {
-                    return Err(DkgError::FrostError(
-                        "the key has another threshold than the consortium".into(),
-                    ));
-                }
-                Ok(FrostDkgState::Confirming {
-                    key_package: state_key.encrypt(
-                        &self.session_id,
-                        "key_package",
-                        &result.key_package.serialize().map_err(frost_err)?,
-                    )?,
-                    public_key_package: result.pubkey_package.serialize().map_err(frost_err)?,
-                })
-            }
+            } => self.step_finalize(
+                runner,
+                state_key,
+                round1_received,
+                round2_secret,
+                round2_received,
+            ),
             FrostDkgState::Confirming {
                 key_package,
                 public_key_package,
             } => {
-                let pubkey_package =
-                    PublicKeyPackage::deserialize(public_key_package).map_err(frost_err)?;
-                runner
-                    .confirm_key(
-                        &self.session_id,
-                        &self.participant_id,
-                        &self.participants,
-                        &pubkey_package,
-                    )
-                    .await?;
-                Ok(FrostDkgState::Finalized {
-                    key_package: key_package.clone(),
-                    public_key_package: public_key_package.clone(),
-                })
+                self.step_confirm(runner, key_package, public_key_package)
+                    .await
             }
             FrostDkgState::Finalized { .. } => {
                 Err(DkgError::Other(anyhow::anyhow!("DKG is already finished")))
             }
         }
+    }
+
+    fn step_start_round1<T: DkgTransport>(
+        &self,
+        runner: &DkgRunner<T>,
+        state_key: &StateKey,
+    ) -> Result<FrostDkgState, DkgError> {
+        let (secret, package) =
+            runner.start_round1(&self.participant_id, self.max_signers, self.min_signers)?;
+        Ok(FrostDkgState::Round1Started {
+            round1_secret: state_key.encrypt(
+                &self.session_id,
+                "round1_secret",
+                &secret.serialize().map_err(frost_err)?,
+            )?,
+            round1_package: package.serialize().map_err(frost_err)?,
+        })
+    }
+
+    async fn step_exchange_round1<T: DkgTransport>(
+        &self,
+        runner: &DkgRunner<T>,
+        round1_secret: &EncryptedPackage,
+        round1_package: &[u8],
+    ) -> Result<FrostDkgState, DkgError> {
+        let package = Round1Package::deserialize(round1_package).map_err(frost_err)?;
+        let received = runner
+            .exchange_round1(
+                &self.session_id,
+                &self.participant_id,
+                &self.participants,
+                package,
+            )
+            .await?;
+
+        Ok(FrostDkgState::Round1Complete {
+            round1_secret: round1_secret.clone(),
+            round1_received: encode_map(&received, |p| p.serialize())?,
+        })
+    }
+
+    async fn step_run_round2<T: DkgTransport>(
+        &self,
+        runner: &DkgRunner<T>,
+        state_key: &StateKey,
+        round1_secret: &EncryptedPackage,
+        round1_received: &BTreeMap<Vec<u8>, Vec<u8>>,
+    ) -> Result<FrostDkgState, DkgError> {
+        let raw = state_key.decrypt(&self.session_id, "round1_secret", round1_secret)?;
+        let secret = Round1SecretPackage::deserialize(&raw).map_err(frost_err)?;
+        let received = decode_map(round1_received, Round1Package::deserialize)?;
+        let round2 = runner
+            .run_round2(
+                &self.session_id,
+                &self.participants,
+                &self.participant_id,
+                secret,
+                &received,
+            )
+            .await?;
+
+        Ok(FrostDkgState::Round2Complete {
+            round1_received: round1_received.clone(),
+            round2_secret: state_key.encrypt(
+                &self.session_id,
+                "round2_secret",
+                &round2
+                    .round2_secret_package
+                    .serialize()
+                    .map_err(frost_err)?,
+            )?,
+            round2_received: self.encrypt_map(
+                state_key,
+                "round2_in",
+                encode_map(&round2.round2_received, |p| p.serialize())?,
+            )?,
+        })
+    }
+
+    fn step_finalize<T: DkgTransport>(
+        &self,
+        runner: &DkgRunner<T>,
+        state_key: &StateKey,
+        round1_received: &BTreeMap<Vec<u8>, Vec<u8>>,
+        round2_secret: &EncryptedPackage,
+        round2_received: &BTreeMap<Vec<u8>, EncryptedPackage>,
+    ) -> Result<FrostDkgState, DkgError> {
+        let r1 = decode_map(round1_received, Round1Package::deserialize)?;
+        let raw2 = state_key.decrypt(&self.session_id, "round2_secret", round2_secret)?;
+        let secret2 = Round2SecretPackage::deserialize(&raw2).map_err(frost_err)?;
+        let decrypted = self.decrypt_map(state_key, "round2_in", round2_received)?;
+        let r2 = decode_map(&decrypted, Round2Package::deserialize)?;
+
+        let result = runner.finalize(&r1, &secret2, &r2)?;
+        if *result.key_package.min_signers() != self.min_signers {
+            return Err(DkgError::FrostError(
+                "the key has another threshold than the consortium".into(),
+            ));
+        }
+
+        Ok(FrostDkgState::Confirming {
+            key_package: state_key.encrypt(
+                &self.session_id,
+                "key_package",
+                &result.key_package.serialize().map_err(frost_err)?,
+            )?,
+            public_key_package: result.pubkey_package.serialize().map_err(frost_err)?,
+        })
+    }
+
+    async fn step_confirm<T: DkgTransport>(
+        &self,
+        runner: &DkgRunner<T>,
+        key_package: &EncryptedPackage,
+        public_key_package: &[u8],
+    ) -> Result<FrostDkgState, DkgError> {
+        let pubkey_package =
+            PublicKeyPackage::deserialize(public_key_package).map_err(frost_err)?;
+        runner
+            .confirm_key(
+                &self.session_id,
+                &self.participant_id,
+                &self.participants,
+                &pubkey_package,
+            )
+            .await?;
+
+        Ok(FrostDkgState::Finalized {
+            key_package: key_package.clone(),
+            public_key_package: public_key_package.to_vec(),
+        })
     }
 }

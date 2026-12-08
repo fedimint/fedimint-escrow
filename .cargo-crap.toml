@@ -5,3 +5,4 @@ epsilon = 0.01
 missing = "pessimistic"
 sort = "crap"
 threshold = 500
+fail-above = true
