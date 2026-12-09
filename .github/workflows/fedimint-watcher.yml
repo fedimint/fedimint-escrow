@@ -1,0 +1,101 @@
+name: "Fedimint release watch"
+
+# Once a week: has Fedimint published a release newer than the one we build
+# against? If so, open an issue (once per release) that is assigned to a
+# maintainer, so GitHub emails them. The issue says how to upgrade.
+#
+# It does nothing while we are pinned to a commit instead of a release tag.
+
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    name: "Is there a newer Fedimint release?"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compare our pin with the latest release
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current="$(jq -r '.nodes.fedimint.original.ref // empty' flake.lock)"
+          if ! [[ "$current" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Pinned to '${current:-a commit}', not to a release tag: nothing to compare"
+            echo "newer=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # stable releases only: vX.Y.Z, no -rc, -beta or custom tags
+          latest="$(gh release list --repo fedimint/fedimint --exclude-pre-releases --exclude-drafts \
+            --limit 50 --json tagName --jq '.[].tagName' \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)"
+          echo "current=$current latest=$latest"
+
+          newest="$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n 1)"
+          if [ -n "$latest" ] && [ "$latest" != "$current" ] && [ "$newest" = "$latest" ]; then
+            {
+              echo "newer=true"
+              echo "current=$current"
+              echo "latest=$latest"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "newer=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open an issue (once per release)
+        if: ${{ steps.compare.outputs.newer == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ steps.compare.outputs.current }}
+          LATEST: ${{ steps.compare.outputs.latest }}
+          ASSIGNEE: Harshdev098
+        run: |
+          set -euo pipefail
+          gh label create fedimint-upgrade --color 1d76db \
+            --description "Move to a newer Fedimint release" --force
+
+          # closed issues count too: a release we decided to skip stays skipped
+          existing="$(gh issue list --state all --label fedimint-upgrade \
+            --search "\"Upgrade to Fedimint $LATEST\" in:title" --json number --jq 'length')"
+          if [ "$existing" != 0 ]; then
+            echo "There already is an issue for $LATEST"
+            exit 0
+          fi
+
+          cat > body.md <<BODY
+          Fedimint **$LATEST** is out. We build against **$CURRENT**.
+
+          Release notes: https://github.com/fedimint/fedimint/releases/tag/$LATEST
+
+          How to upgrade:
+
+          - [ ] Read the release notes for changes to the module, client or server APIs
+          - [ ] \`just bump-fedimint $LATEST\` (moves the flake and every Fedimint crate to the tag)
+          - [ ] Fix whatever no longer compiles
+          - [ ] \`just final-ci-test\`
+          - [ ] Open a pull request
+          - [ ] Check the module consensus version and the compat tests if a Fedimint change touches modules
+          - [ ] Tag a release of the module for $LATEST once it is merged
+
+          A patch release (same X.Y) is usually only the first two steps.
+
+          _Opened by the Fedimint release watch workflow._
+          BODY
+          sed -i 's/^          //' body.md
+
+          args=(--title "Upgrade to Fedimint $LATEST" --label fedimint-upgrade --body-file body.md)
+          if [ -n "${ASSIGNEE:-}" ]; then
+            args+=(--assignee "$ASSIGNEE")
+          fi
+          gh issue create "${args[@]}"
