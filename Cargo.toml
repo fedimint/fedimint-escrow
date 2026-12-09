@@ -3,6 +3,7 @@ members = [
     "cli",
     "escrow-client",
     "escrow-common",
+    "escrow-reader",
     "escrow-server",
     "escrow-tests",
     "fedimintd",
@@ -46,12 +47,14 @@ fedimint-build = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733e
 fedimint-cli = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-client = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-client-module = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
+fedimint-connectors = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-core = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-derive-secret = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-dummy-client = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-dummy-server = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-escrow-client = { path = "./escrow-client", version = "0.0.1" }
 fedimint-escrow-common = { path = "./escrow-common", version = "0.0.1" }
+fedimint-escrow-reader = { path = "./escrow-reader", version = "0.0.1" }
 fedimint-escrow-server = { path = "./escrow-server", version = "0.0.1" }
 fedimint-logging = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }
 fedimint-server-core = { git = "https://github.com/fedimint/fedimint", rev = "9eb6733eeb8c371c015ba1aa35f6dfc717626733" }

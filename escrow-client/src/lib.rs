@@ -43,13 +43,13 @@ use fedimint_escrow_common::{
     EscrowId, EscrowInput, EscrowMessage, EscrowModuleTypes, EscrowOutput, FallbackPolicy, KIND,
     Outcome, Resolution, compute_contract_hash, compute_escrow_message, x_only_eq,
 };
+pub use fedimint_escrow_reader::api::EscrowFederationApi;
 use futures::lock::Mutex;
 use futures::{StreamExt, TryStreamExt};
 use iroh::{NodeAddr, NodeId, SecretKey};
 use serde::{Deserialize, Serialize};
 use strum::IntoEnumIterator;
 
-use crate::api::EscrowFederationApi;
 use crate::client_db::{
     DbKeyPrefix, FrostDkgSessionKey, FrostDkgSessionPrefix, FrostDkgSessionRecordPrefix,
     FrostDkgSessionRecordkey,
@@ -64,7 +64,6 @@ use crate::frost::transport::DkgTransport;
 use crate::frost::transport::iroh::IrohDkgTransport;
 use crate::input::{EscrowInputSMCommon, EscrowInputSMState, EscrowInputStateMachine};
 use crate::output::{EscrowOutputSMCommon, EscrowOutputSMState, EscrowOutputStateMachine};
-pub mod api;
 mod client_db;
 pub mod frost;
 pub mod input;

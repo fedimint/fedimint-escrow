@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use fedimint_client::{Account, OperationId};
+use fedimint_connectors::ConnectorRegistry;
 use fedimint_core::Amount;
 use fedimint_core::module::AmountUnit;
 use fedimint_core::runtime::sleep;
@@ -10,7 +11,6 @@ use fedimint_core::secp256k1::{Keypair, Message, PublicKey, Secp256k1};
 use fedimint_core::util::NextOrPending;
 use fedimint_dummy_client::{DummyClientInit, DummyClientModule};
 use fedimint_dummy_server::DummyInit;
-use fedimint_escrow_client::api::EscrowFederationApi;
 use fedimint_escrow_client::frost::dkg::DkgResult;
 use fedimint_escrow_client::frost::session::{FrostDkgSessionRecord, FrostParticipant, SessionId};
 use fedimint_escrow_client::frost::transport::file::FileTransport;
@@ -19,10 +19,13 @@ use fedimint_escrow_client::input::EscrowInputSMState;
 use fedimint_escrow_client::output::EscrowOutputSMState;
 use fedimint_escrow_client::{EscrowClientInit, EscrowClientModule, ExternalKey, SigningKind};
 use fedimint_escrow_common::{
-    DelegationAction, EscrowContract, EscrowId, EscrowStatus, FallbackPolicy, Outcome,
+    DelegationAction, EscrowContract, EscrowId, EscrowStatus, FallbackPolicy, Outcome, ResolvedBy,
     compute_escrow_message,
 };
+use fedimint_escrow_reader::EscrowReader;
+use fedimint_escrow_reader::api::EscrowFederationApi;
 use fedimint_escrow_server::EscrowInit;
+use fedimint_testing::federation::FederationTest;
 use fedimint_testing::fixtures::Fixtures;
 use frost_secp256k1_tr::round1::commit as Round1Commit;
 use frost_secp256k1_tr::round2::sign as Round2Sign;
@@ -164,6 +167,13 @@ async fn external_key(
         delegation: sign_kind(submitting, escrow_id, kind, key).await?,
         engage_message: None,
     })
+}
+
+/// A reader for the test federation, built from its invite code and nothing
+/// else: no client, no wallet, no database.
+async fn reader_for(fed: &FederationTest) -> anyhow::Result<EscrowReader> {
+    let connectors = ConnectorRegistry::build_from_testing_env().bind().await;
+    Ok(EscrowReader::connect_with(&connectors, &fed.invite_code()).await?)
 }
 
 async fn create_app_key_escrow(
@@ -1348,6 +1358,276 @@ async fn test_external_key_must_be_part_of_the_contract() -> anyhow::Result<()> 
 
     let contract = funder_escrow.get_contract(escrow_id).await?.unwrap();
     assert_eq!(contract.status, EscrowStatus::Active);
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_reader_reads_what_the_client_reads() -> anyhow::Result<()> {
+    let fed = fixtures().new_fed_degraded().await;
+    let (recipient_client, funder_client) = fed.two_clients().await;
+    let funder_escrow = funder_client.get_first_module::<EscrowClientModule>()?;
+    let recipient_escrow = recipient_client.get_first_module::<EscrowClientModule>()?;
+    fund_client(&funder_client, Amount::from_sats(2000)).await?;
+
+    let reader = reader_for(&fed).await?;
+    let arbiter_keypair = Keypair::new(&Secp256k1::new(), &mut OsRng);
+
+    // an id the federation has never seen
+    let unknown = EscrowId([7u8; 32]);
+    assert!(reader.contract(unknown).await?.is_none());
+    assert!(reader.get_claim_pool(unknown).await?.is_none());
+
+    let (_operation_id, escrow_id) = create_test_escrow(
+        funder_escrow.module,
+        recipient_escrow.escrow_pubkey(),
+        arbiter_keypair.public_key(),
+        vec![random_pubkey()],
+        Amount::from_sats(1000),
+        Amount::from_sats(20),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        FallbackPolicy::Refund,
+    )
+    .await?;
+
+    // once the creation is accepted the reader has the same contract as the client
+    let from_reader = reader.contract(escrow_id).await?;
+    assert_eq!(from_reader, funder_escrow.get_contract(escrow_id).await?);
+
+    let contract = from_reader.expect("the contract exists");
+    assert_eq!(contract.status, EscrowStatus::Active);
+    assert_eq!(contract.funder_key, funder_escrow.escrow_pubkey());
+    assert_eq!(contract.federation_id, reader.federation_id());
+    assert!(reader.get_claim_pool(escrow_id).await?.is_none());
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_reader_time_is_the_federation_time() -> anyhow::Result<()> {
+    let fed = fixtures().new_fed_degraded().await;
+    let client = fed.new_client().await;
+    let escrow = client.get_first_module::<EscrowClientModule>()?;
+
+    // until the first votes are in the federation time is 0
+    wait_for_federation_time(escrow.module, 1, Duration::from_secs(60)).await?;
+
+    let reader: EscrowReader = reader_for(&fed).await?;
+    let time = reader.federation_unix_time().await?;
+
+    // guardians vote in whole minutes, and the client sees the same clock
+    assert_eq!(time % 60, 0);
+    assert!(time.abs_diff(escrow.federation_unix_time().await?) <= 60);
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_reader_sees_a_release() -> anyhow::Result<()> {
+    let fed = fixtures().new_fed_degraded().await;
+    let (recipient_client, funder_client) = fed.two_clients().await;
+    let funder_escrow = funder_client.get_first_module::<EscrowClientModule>()?;
+    let recipient_escrow = recipient_client.get_first_module::<EscrowClientModule>()?;
+    fund_client(&funder_client, Amount::from_sats(2000)).await?;
+
+    let reader = reader_for(&fed).await?;
+    let arbiter_keypair = Keypair::new(&Secp256k1::new(), &mut OsRng);
+
+    let (_operation_id, escrow_id) = create_test_escrow(
+        funder_escrow.module,
+        recipient_escrow.escrow_pubkey(),
+        arbiter_keypair.public_key(),
+        vec![random_pubkey()],
+        Amount::from_sats(1000),
+        Amount::from_sats(20),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        FallbackPolicy::Refund,
+    )
+    .await?;
+
+    let contract = reader.contract(escrow_id).await?.unwrap();
+    let funder_sig = funder_escrow.sign_message(contract.resolution_message(Outcome::Release))?;
+    let resolve_op = recipient_escrow
+        .resolve_escrow(escrow_id, funder_sig, None)
+        .await?;
+    let mut stream = recipient_escrow
+        .subscribe_escrow_resolution(resolve_op)
+        .await?
+        .into_stream();
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Pending);
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Released);
+
+    // this is what a watcher needs: the status and who resolved it
+    let contract = reader.contract(escrow_id).await?.unwrap();
+    match contract.status {
+        EscrowStatus::Released(record) => {
+            assert_eq!(record.by, ResolvedBy::FunderRelease);
+            assert!(record.at > 0);
+        }
+        other => panic!("expected a released contract, got {other}"),
+    }
+    // a release pays in the same transaction, so there is no claim pool
+    assert!(reader.get_claim_pool(escrow_id).await?.is_none());
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_reader_follows_a_dispute_to_the_claims() -> anyhow::Result<()> {
+    let fed = fixtures().new_fed_degraded().await;
+    let (recipient_client, funder_client) = fed.two_clients().await;
+    let fee_client = fed.new_client().await;
+    let funder_escrow = funder_client.get_first_module::<EscrowClientModule>()?;
+    let recipient_escrow = recipient_client.get_first_module::<EscrowClientModule>()?;
+    let fee_escrow = fee_client.get_first_module::<EscrowClientModule>()?;
+    fund_client(&funder_client, Amount::from_sats(2000)).await?;
+
+    let reader: EscrowReader = reader_for(&fed).await?;
+    let secp = Secp256k1::new();
+    let arbiter_keypair = Keypair::new(&secp, &mut OsRng);
+    let amount = Amount::from_sats(1000);
+    let arbiter_fee = Amount::from_sats(20);
+
+    let (_operation_id, escrow_id) = create_test_escrow(
+        funder_escrow.module,
+        recipient_escrow.escrow_pubkey(),
+        arbiter_keypair.public_key(),
+        vec![fee_escrow.arbiter_fee_pubkey()],
+        amount,
+        arbiter_fee,
+        DISPUTE_TIMEOUT,
+        RESOLUTION_PERIOD,
+        FallbackPolicy::Refund,
+    )
+    .await?;
+
+    let contract = reader.contract(escrow_id).await?.unwrap();
+    wait_for_federation_time(funder_escrow.module, contract.timeout, WAIT_FOR_TIMEOUT).await?;
+
+    // the funder engages the arbiter
+    let engage_op = funder_escrow.engage_arbiter(escrow_id, None).await?;
+    let mut stream = funder_escrow
+        .subscribe_escrow_resolution(engage_op)
+        .await?
+        .into_stream();
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Pending);
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Disputed);
+
+    let disputed = reader.contract(escrow_id).await?.unwrap();
+    assert!(matches!(
+        disputed.status,
+        EscrowStatus::Disputed { swaps_used: 0, .. }
+    ));
+    assert!(disputed_until(&disputed) >= disputed.timeout + disputed.resolution_period);
+
+    // the arbiter rules for the funder, and the recipient submits the ruling
+    let arbiter_sig = sign_arbiter_decision(&secp, &contract, Outcome::Refund, &arbiter_keypair);
+    let ruling_op = recipient_escrow
+        .submit_arbiter_decision(escrow_id, Outcome::Refund, arbiter_sig, None)
+        .await?;
+    let mut stream = recipient_escrow
+        .subscribe_escrow_resolution(ruling_op)
+        .await?
+        .into_stream();
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Pending);
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Refunded);
+
+    // the reader reports who ruled, and the same claim pool as the client
+    let ruled = reader.contract(escrow_id).await?.unwrap();
+    match ruled.status {
+        EscrowStatus::Refunded(record) => assert_eq!(
+            record.by,
+            ResolvedBy::ArbiterRuling {
+                arbiter: arbiter_keypair.public_key()
+            }
+        ),
+        other => panic!("expected a refunded contract, got {other}"),
+    }
+    let pool = reader.get_claim_pool(escrow_id).await?.unwrap();
+    assert_eq!(
+        Some(pool.clone()),
+        funder_escrow.get_claim_pool(escrow_id).await?
+    );
+    assert_eq!(
+        pool.claimer,
+        vec![
+            (ruled.funder_key, amount - arbiter_fee),
+            (fee_escrow.arbiter_fee_pubkey(), arbiter_fee),
+        ]
+    );
+
+    // the pool shrinks as the entries are claimed, and is gone after the last one
+    let claim_op = funder_escrow.claim_payout(escrow_id, None).await?;
+    let mut stream = funder_escrow
+        .subscribe_claim_payout(claim_op)
+        .await?
+        .into_stream();
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Pending);
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Claimed);
+    assert_eq!(
+        reader
+            .get_claim_pool(escrow_id)
+            .await?
+            .unwrap()
+            .claimer
+            .len(),
+        1
+    );
+
+    let claim_op = fee_escrow.claim_payout(escrow_id, None).await?;
+    let mut stream = fee_escrow
+        .subscribe_claim_payout(claim_op)
+        .await?
+        .into_stream();
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Pending);
+    assert_eq!(stream.ok().await?, EscrowInputSMState::Claimed);
+    assert!(reader.get_claim_pool(escrow_id).await?.is_none());
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_reader_lists_contracts_by_any_key_in_them() -> anyhow::Result<()> {
+    let fed = fixtures().new_fed_degraded().await;
+    let (recipient_client, funder_client) = fed.two_clients().await;
+    let fee_client = fed.new_client().await;
+    let funder_escrow = funder_client.get_first_module::<EscrowClientModule>()?;
+    let recipient_escrow = recipient_client.get_first_module::<EscrowClientModule>()?;
+    let fee_escrow = fee_client.get_first_module::<EscrowClientModule>()?;
+    fund_client(&funder_client, Amount::from_sats(2000)).await?;
+
+    let reader = reader_for(&fed).await?;
+    let arbiter_keypair = Keypair::new(&Secp256k1::new(), &mut OsRng);
+
+    let (_operation_id, escrow_id) = create_test_escrow(
+        funder_escrow.module,
+        recipient_escrow.escrow_pubkey(),
+        arbiter_keypair.public_key(),
+        vec![fee_escrow.arbiter_fee_pubkey()],
+        Amount::from_sats(1000),
+        Amount::from_sats(20),
+        Duration::from_secs(3600),
+        Duration::from_secs(3600),
+        FallbackPolicy::Refund,
+    )
+    .await?;
+
+    // anyone can list the contracts of a key, the arbiter key and the fee key
+    // included
+    for key in [
+        funder_escrow.escrow_pubkey(),
+        recipient_escrow.escrow_pubkey(),
+        arbiter_keypair.public_key(),
+        fee_escrow.arbiter_fee_pubkey(),
+    ] {
+        let listed = reader.contracts_by_key(key, None, None).await?;
+        assert!(listed.iter().any(|c| c.escrow_id == escrow_id));
+    }
+
+    let listed = reader.contracts_by_key(random_pubkey(), None, None).await?;
+    assert!(listed.is_empty());
 
     Ok(())
 }

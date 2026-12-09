@@ -1,0 +1,26 @@
+[package]
+authors.workspace = true
+description = "Read-only access to the Fedimint escrow module, without joining the federation"
+documentation.workspace = true
+edition.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+name = "fedimint-escrow-reader"
+readme.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[lib]
+name = "fedimint_escrow_reader"
+path = "src/lib.rs"
+
+[dependencies]
+async-trait = { workspace = true }
+fedimint-api-client = { workspace = true }
+fedimint-connectors = { workspace = true }
+fedimint-core = { workspace = true }
+fedimint-escrow-common = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

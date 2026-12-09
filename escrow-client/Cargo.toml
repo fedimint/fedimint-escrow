@@ -26,6 +26,7 @@ fedimint-client-module = { workspace = true }
 fedimint-core = { workspace = true }
 fedimint-derive-secret = { workspace = true }
 fedimint-escrow-common = { workspace = true }
+fedimint-escrow-reader = { workspace = true }
 fedimint-logging = { workspace = true }
 frost-secp256k1-tr = { workspace = true }
 futures = { workspace = true }
