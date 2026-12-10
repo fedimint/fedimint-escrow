@@ -56,7 +56,7 @@ One fee, charged once, **when the contract is created**. Everything after that i
 **Who pays?** The client that creates the escrow pays `amount + fee`.
 **Quote the fee before the user pays**
 ```rust
-let quote = escrow.create_escrow_fee_quote(amount, num_keys).await?;
+let quote = escrow.get_escrow_fee_quote(amount, num_keys).await?;
 // user needs: amount + quote.total_fee
 ```
 - `escrow_fee` is the escrow module's fee. `total_fee` is the whole transaction, including mint fees on the notes spent and the change. Show `amount + total_fee`.
@@ -234,6 +234,7 @@ The entries always add up to `amount` and entries with zero are dropped. Every k
 stateDiagram-v2
     [*] --> Active: create
     Active --> Released: funder release
+    Active --> Refunded: recipient refund
     Active --> Disputed: engage (time >= timeout)
     Disputed --> Released: arbiter ruling
     Disputed --> Refunded: arbiter ruling / fallback
@@ -296,7 +297,7 @@ The action is one byte: `FunderRelease` 0, `RecipientRefund` 1, `ArbiterEngaged`
 
 #### Check a digest before you sign it
 An app doesn't have to sign what the client hands it. It can work out every digest itself and refuse to sign if it doesn't match. A funder's release pays out, so this is the one to check.
-1. Read the contract with `get_contract` and check every term against what was agreed: the keys, `amount`, `arbiter_fee`, `arbiter_fee_key`, `timeout`, `resolution_period` and `default_fallback`.
+1. Read the contract with `get_contract` (or with the [reader](#read-only-access), which doesn't depend on the client that asks you to sign) and check every term against what was agreed: the keys, `amount`, `arbiter_fee`, `arbiter_fee_key`, `timeout`, `resolution_period` and `default_fallback`.
 2. Take the federation id from your own setup, not from the client. Take `escrow_id` and `contract_hash` from the contract. Check that `contract_hash` is the hash of those terms, see [compute_contract_hash](../escrow-common/src/lib.rs).
 3. Build the preimage above for what you want to sign and hash it.
 4. Compare it with the digest of `digest_to_sign`. Sign only if they are the same.
@@ -397,3 +398,40 @@ The server has four public endpoints. They are listed in [api.md](./api.md#escro
 - `get_claim_amount` - the claim pool of an escrow
 - `list_contract_by_key` - the contracts that have a key in them
 - `consensus_unix_time` - the federation time
+
+## Reading without a wallet
+
+`fedimint-escrow-reader` is for code that only needs to look, such as a
+marketplace backend, a status page or a monitoring service. It needs only an
+invite code, and it cannot sign or spend.
+
+```rust
+use std::str::FromStr;
+
+use fedimint_core::invite_code::InviteCode;
+use fedimint_escrow_reader::EscrowReader;
+
+let invite = InviteCode::from_str(invite_code)?;
+let reader = EscrowReader::connect(&invite).await?;
+
+let contract = reader.contract(escrow_id).await?;
+let claim_pool = reader.get_claim_pool(escrow_id).await?;
+let now = reader.federation_unix_time().await?;
+```
+
+### Read-only access
+[EscrowReader](../escrow-reader/src/reader.rs) reads the escrow module of a federation without joining it. It needs no database and no wallet, only an invite code, and it cannot sign or spend. The config it downloads is checked against the federation id in the invite, and an answer is only accepted when a threshold of guardians give the same one.
+
+| Method | Returns |
+|---|---|
+| `federation_id()` | the id of the federation it is connected to |
+| `contract(escrow_id)` | the contract, or `None` if the federation has none (yet) |
+| `get_claim_pool(escrow_id)` | the claim pool, or `None` if there is none or every entry was claimed |
+| `contracts_by_key(pubkey, limit, last_seen)` | the contracts that name the key |
+| `federation_unix_time()` | the federation time, or `TimeNotAvailable` before the first votes are in |
+
+- `connect(invite)` builds its own connectors. A process that reads from several federations should build one `ConnectorRegistry` and use `connect_with`.
+- Connecting retries with a backoff, so it can take a while when the federation is down. Wrap it in a timeout if the caller must not wait.
+- Connecting fails with `NoEscrowModule` if the federation doesn't run the module.
+
+The endpoint calls are in the [EscrowFederationApi](../escrow-reader/src/api.rs) trait. The client uses the same trait and re-exports it.

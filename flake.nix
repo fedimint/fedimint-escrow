@@ -32,7 +32,7 @@
       in {
         devShells = extraShells // {
           default = upstream.default.overrideAttrs (old: {
-            shellHook = (old.shellHook or "") + installHook + lintHook;
+            shellHook = (old.shellHook or "") + linkHook + installHook;
           });
 
           # `nix develop .#full` adds Fedimint's own binaries for running a
@@ -45,7 +45,7 @@
               fedimint.packages.${system}.fedimint-recurringd
               fedimint.packages.${system}.fedimint-recurringdv2
             ];
-            shellHook = (old.shellHook or "") + installHook + lintHook;
+            shellHook = (old.shellHook or "") + linkHook + installHook;
           });
         };
 

@@ -42,6 +42,9 @@ consensus clock (guardian votes, one-minute steps).
   transaction with a derived submitter key. See [Delegation Authorization](/docs/escrow_module.md#delegated-authorization).
 - **Per-key claim pool.** Everyone entitled to a payout claims it separately.
 - **Pagination.** Contracts can be listed by key, ordered by escrow id.
+- **Read-only access.** Apps and services can read contracts, claim pools and
+  the federation time without joining the federation. See
+  [Reading without a wallet](#reading-without-a-wallet).
 
 ## Repository layout
 
@@ -50,6 +53,7 @@ consensus clock (guardian votes, one-minute steps).
 | `escrow-common` | Shared contract types, signed messages, hashing, and validation rules that define what is allowed. |
 | `escrow-server` | The guardian side: stores contracts, checks every transaction against the rules. |
 | `escrow-client` | The client side: state machines, the RPC handler for apps, the FROST consortium code, and the CLI commands (behind the `cli` feature). |
+| `escrow-reader` | Read-only access to a federation from an invite code, with no wallet or database. Also holds the `EscrowFederationApi` trait that the client uses. |
 | `escrow-tests` | Integration tests with devimint test federations |
 | `fedimintd`, `cli` | Wrapper around Fedimint `fedimintd` & `fedimint-cli` enabling escrow module, run by federations |
 | `docs` | Module documentation: [`escrow_module.md`](docs/escrow_module.md) and [`api.md`](docs/api.md). |
@@ -105,7 +109,7 @@ nix develop .#full
 ### Before opening a pull request
 
 ```bash
-just final-ci-test
+just final-ci-check
 ```
 
 It runs all of the tests, builds CI does, ensure it passes locally!

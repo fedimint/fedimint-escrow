@@ -35,9 +35,9 @@ The following commands are available:
 | `just build` | Build the workspace |
 | `just test` | Build and run tests |
 | `just clippy` | Run Clippy with warnings treated as errors |
-| `just final-ci-test` | Run the full CI verification suite |
+| `just final-ci-check` | Run the full CI verification suite |
 
-The full CI suite includes linting, Clippy, workspace builds, tests, documentation checks, and WASM checks.
+The full CI suite includes linting, Clippy, workspace builds, tests, documentation checks.
 
 If you change client code, consider the supported WASM and mobile targets as well. The repository provides `just ci-wasm` and `just ci-mobile` for these checks.
 
@@ -69,7 +69,7 @@ Fedimint Escrow is a protocol module that holds funds and enforces contract rule
 
 Changes to FROST DKG, signing, session state, or transport can affect coordination between arbiters. Preserve the existing verification requirements and ensure that a completed group signature is valid against the contract's arbiter key.
 
-For more detail on the protocol and its implementation, refer to the escrow module documentation and the relevant code in `escrow-common`, `escrow-server`, and `escrow-client`.
+For more detail on the protocol and its implementation, refer to the escrow module documentation and the relevant code in `escrow-common`, `escrow-server`, `escrow-client`, and `escrow-reader`.
 
 ## Pull Requests
 
@@ -87,4 +87,4 @@ All pull requests go through automated CI checks and maintainer review. Changes 
 
 ## License
 
-By contributing to Fedimint Escrow, you agree that your contributions are licensed under the project's [MIT license](LICENSE.md).
+By contributing to Fedimint Escrow, you agree that your contributions are licensed under the project's [MIT license](LICENSE).
