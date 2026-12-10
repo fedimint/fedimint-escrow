@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -190,15 +190,18 @@ jobs:
   audit:
     name: "Audit (advisory)"
     needs: changes
-    if: ${{ needs.changes.outputs.heavy == 'true' }}
+    if: ${{ needs.changes.outputs.code == 'true' }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 15
-    # a new advisory shouldn't block unrelated work
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - run: nix develop -L -c cargo audit
+      - name: cargo audit (warn only)
+        run: |
+          if ! nix develop -L -c cargo audit; then
+            echo "::warning title=cargo audit::Audit failed or found advisories, see the log"
+          fi
 
   status:
     name: "CI status"

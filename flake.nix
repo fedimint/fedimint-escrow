@@ -26,10 +26,13 @@
             chmod +x "$hooks_dir/pre-commit"
           fi
         '';
+        linkHook = ''
+          export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="''${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-} -C link-arg=-lstdc++"
+        '';
       in {
         devShells = extraShells // {
           default = upstream.default.overrideAttrs (old: {
-            shellHook = (old.shellHook or "") + installHook;
+            shellHook = (old.shellHook or "") + installHook + lintHook;
           });
 
           # `nix develop .#full` adds Fedimint's own binaries for running a
@@ -42,7 +45,7 @@
               fedimint.packages.${system}.fedimint-recurringd
               fedimint.packages.${system}.fedimint-recurringdv2
             ];
-            shellHook = (old.shellHook or "") + installHook;
+            shellHook = (old.shellHook or "") + installHook + lintHook;
           });
         };
 
